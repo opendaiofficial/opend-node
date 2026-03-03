@@ -19,19 +19,7 @@ dApp ──RPC──> opend Node ──> Signed Receipt
           (LLM + Tools)    (Trace + Cost + Sig)
 ```
 
-## Layer Model
-
-opend-node is one layer in a larger ecosystem. Each layer has its own repository:
-
-```
-Layer 4: Applications      dApps (your code)
-Layer 3: Coordination      opend-router (task routing, fee market, discovery)
-Layer 2: Execution         opend-node (THIS REPO)
-Layer 1: Settlement        opend-contracts (L1 anchoring, staking)
-Layer 0: Data              opend-scan (receipt explorer)
-```
-
-The node operates independently and can be used directly (solo mode) or as part of a coordinated network. See [docs/layer-model.md](docs/layer-model.md) for the full ecosystem design.
+opend-node is a standalone execution node. It can be used directly (solo mode) or behind a coordination layer.
 
 ## Installation
 
@@ -187,23 +175,12 @@ See [docs/rpc-api.md](docs/rpc-api.md) for full API documentation.
 
 ## Documentation
 
-- [Layer Model](docs/layer-model.md) -- Full ecosystem layer design and comparisons
 - [Architecture](docs/architecture.md) -- Node internals, crate responsibilities, patterns
-- [Coordination Interface](docs/coordination-interface.md) -- API contract for router/aggregator
 - [Receipt Format](docs/receipt-format.md) -- Receipt v0 specification, hashing, verification
 - [RPC API](docs/rpc-api.md) -- All RPC methods with schemas
 - [Cost Attestation](docs/cost-attestation.md) -- Token tracking and cost recording
 - [Deployment](docs/deployment.md) -- Docker, configuration, monitoring
 - [dApp Integration](docs/dapp-integration.md) -- How dApps integrate with opend
-
-## Related Repositories
-
-| Repo | Layer | Description | Status |
-|------|-------|-------------|--------|
-| `opend` (this) | L2 Execution | Node binary | Active |
-| `opend-router` | L3 Coordination | Task routing and fee market | Planned |
-| `opend-contracts` | L1 Settlement | BatchAnchor, NodeRegistry, staking | Planned |
-| `opend-scan` | L0 Data | Receipt explorer | Planned |
 
 ## Development
 
