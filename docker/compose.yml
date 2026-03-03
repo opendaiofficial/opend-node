@@ -1,0 +1,22 @@
+services:
+  opend-node:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "4269:4269"
+    volumes:
+      - opend-data:/data
+    environment:
+      - RUST_LOG=info
+      - OPEND_CONFIG=/data/node.json
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4269/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  opend-data:

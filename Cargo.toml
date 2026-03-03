@@ -1,0 +1,46 @@
+[workspace]
+members = [
+    "crates/opend-engine",
+    "crates/opend-core",
+    "crates/opend-rpc",
+    "crates/opend-cli",
+]
+resolver = "2"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+k256 = { version = "0.13", features = ["ecdsa"] }
+sha3 = "0.10"
+zeroize = { version = "1", features = ["derive"] }
+rs_merkle = "1"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+axum = "0.7"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["timeout", "trace", "cors"] }
+metrics = "0.24"
+metrics-exporter-prometheus = "0.16"
+alloy = "0.11"
+dashmap = "6"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+parking_lot = "0.12"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-util = "0.7"
+regex = "1"
+async-stream = "0.3"
+tower_governor = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,32 @@
+[package]
+name = "opend-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+opend-engine = { path = "../opend-engine" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+k256 = { workspace = true }
+sha3 = { workspace = true }
+zeroize = { workspace = true }
+rs_merkle = { workspace = true }
+sqlx = { workspace = true }
+dashmap = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+parking_lot = { workspace = true }
+reqwest = { workspace = true }
+tokio-util = { workspace = true }
+metrics = { workspace = true }
+futures-util = { workspace = true }
+regex = { workspace = true }
+rand = "0.8"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

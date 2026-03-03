@@ -1,0 +1,34 @@
+# Build artifacts
+/target/
+/dist/
+
+# Node runtime data
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Node identity keys
+*.key
+
+# Runtime config (contains operator-specific settings)
+node.json
+
+# Environment
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+audit-*.jsonl

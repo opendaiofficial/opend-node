@@ -1,0 +1,28 @@
+[package]
+name = "opend-rpc"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+opend-core = { path = "../opend-core" }
+opend-engine = { path = "../opend-engine" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+tower_governor = { workspace = true }
+governor = "0.6"
+sha3 = { workspace = true }
+async-stream = { workspace = true }
+
+[dev-dependencies]
+k256 = { workspace = true }
+rand = "0.8"
+tokio = { workspace = true, features = ["test-util"] }

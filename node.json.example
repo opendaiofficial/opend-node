@@ -1,0 +1,43 @@
+{
+  "node": {
+    "key_file": "./data/node.key",
+    "max_workers": 4
+  },
+  "rpc": {
+    "host": "0.0.0.0",
+    "port": 4269,
+    "rate_limit": {
+      "requests_per_second": 10,
+      "burst": 20
+    }
+  },
+  "agents": {
+    "example-agent": {
+      "tools": [],
+      "allowed_providers": ["openai", "anthropic"],
+      "policy": {
+        "max_tool_calls": 20,
+        "max_llm_calls": 10,
+        "timeout_secs": 120
+      }
+    }
+  },
+  "scheduler": {
+    "max_queue_depth": 100,
+    "per_agent_limit": 2,
+    "circuit_breaker": {
+      "failure_threshold": 5,
+      "recovery_timeout_secs": 30
+    }
+  },
+  "security": {
+    "mcp_gate": {
+      "max_response_size_bytes": 1048576,
+      "max_response_time_secs": 30,
+      "detect_injection": true
+    }
+  },
+  "storage": {
+    "receipts_db": "./data/receipts.db"
+  }
+}

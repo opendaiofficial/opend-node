@@ -1,0 +1,20 @@
+[package]
+name = "opend-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "opend"
+path = "src/main.rs"
+
+[dependencies]
+opend-core = { path = "../opend-core" }
+opend-rpc = { path = "../opend-rpc" }
+opend-engine = { path = "../opend-engine" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+axum = { workspace = true }
