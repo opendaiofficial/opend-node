@@ -1,23 +1,20 @@
 # Deployment Guide
 
-> This guide covers deploying the **opend node** (Layer 2: Execution). The node can be run in solo mode (direct dApp connections) or as part of a coordinated network (behind a opend-router).
+This guide covers deploying the **opend node** (Layer 2: Execution). The node can run in standalone mode (direct dApp connections) or as part of a coordinated network (behind an opend-router).
 
 ## Docker Deployment
 
 ### Build and Run
 
 ```bash
-# Build the image
 docker build -f docker/Dockerfile -t opend-node .
 
-# Run with default config
 docker run -d \
   -p 4269:4269 \
   -v opend-data:/data \
   --name opend-node \
   opend-node
 
-# Check logs
 docker logs opend-node
 ```
 
@@ -29,7 +26,7 @@ docker compose -f docker/compose.yml up -d
 
 The compose file:
 - Maps port 4269
-- Mounts a persistent volume at `/data` (for node key and receipts)
+- Mounts a persistent volume at `/data` (for node key, receipts, and memory)
 - Sets `RUST_LOG=info`
 - Includes a health check
 
@@ -50,12 +47,8 @@ docker run -d \
 ### Build from Source
 
 ```bash
-# Install Rust (if needed)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Build release binary
 cargo build --release
-
 # Binary is at target/release/opend
 ```
 
@@ -67,22 +60,19 @@ cargo build --release
 ### Run
 
 ```bash
-# Create data directory
 mkdir -p ./data
 
-# Run with default config
+# Default config
 ./target/release/opend run
 
-# Run with custom config
+# Custom config
 OPEND_CONFIG=./node.json ./target/release/opend run
 
-# Run diagnostics
+# Diagnostics
 ./target/release/opend doctor
 ```
 
 ## Configuration Reference
-
-See `node.json.example` for a full example. Key sections:
 
 ### Node
 
@@ -90,13 +80,29 @@ See `node.json.example` for a full example. Key sections:
 {
   "node": {
     "key_file": "./data/node.key",
-    "max_workers": 4
+    "max_workers": 4,
+    "name": "my-opend-node",
+    "router_url": null,
+    "public_url": null,
+    "allowed_providers": ["openai", "anthropic"],
+    "max_policy": {
+      "max_tool_calls": 50,
+      "max_llm_calls": 20,
+      "timeout_secs": 300
+    }
   }
 }
 ```
 
-- `key_file`: Path to the node's secp256k1 private key. Auto-generated on first run.
-- `max_workers`: Maximum concurrent task executions.
+| Field | Default | Description |
+|-------|---------|-------------|
+| `key_file` | (required) | Path to secp256k1 private key. Auto-generated on first run. |
+| `max_workers` | `4` | Maximum concurrent task executions. |
+| `name` | `null` | Human-readable node name. Shown in `/health`, `/info`, and router. |
+| `router_url` | `null` | Router URL to join a network. `null` = standalone mode. |
+| `public_url` | `null` | Externally-reachable URL for router registration. If omitted, built from `rpc.host:rpc.port`. Set this if `rpc.host` is `0.0.0.0`. |
+| `allowed_providers` | `[]` | LLM providers this node accepts. Empty = accept any. |
+| `max_policy` | see below | Resource ceiling that caps all request policies. |
 
 ### RPC
 
@@ -113,26 +119,12 @@ See `node.json.example` for a full example. Key sections:
 }
 ```
 
-### Agents
-
-```json
-{
-  "agents": {
-    "my-agent": {
-      "tools": [
-        {"type": "mcp", "endpoint": "http://localhost:3000"},
-        {"type": "http", "endpoint": "http://api.example.com", "name": "search"}
-      ],
-      "allowed_providers": ["openai"],
-      "policy": {
-        "max_tool_calls": 20,
-        "max_llm_calls": 10,
-        "timeout_secs": 120
-      }
-    }
-  }
-}
-```
+| Field | Default | Description |
+|-------|---------|-------------|
+| `host` | `0.0.0.0` | Listen address. |
+| `port` | `4269` | Listen port. |
+| `rate_limit.requests_per_second` | `10` | Per-IP rate limit. |
+| `rate_limit.burst` | `20` | Burst allowance. |
 
 ### Scheduler
 
@@ -140,7 +132,6 @@ See `node.json.example` for a full example. Key sections:
 {
   "scheduler": {
     "max_queue_depth": 100,
-    "per_agent_limit": 2,
     "circuit_breaker": {
       "failure_threshold": 5,
       "recovery_timeout_secs": 30
@@ -149,16 +140,126 @@ See `node.json.example` for a full example. Key sections:
 }
 ```
 
+| Field | Default | Description |
+|-------|---------|-------------|
+| `max_queue_depth` | `100` | Maximum pending tasks before rejecting with 429. |
+| `circuit_breaker.failure_threshold` | `5` | Consecutive failures before tripping the breaker. |
+| `circuit_breaker.recovery_timeout_secs` | `30` | Seconds before retrying after the breaker trips. |
+
+### Security
+
+```json
+{
+  "security": {
+    "mcp_gate": {
+      "max_response_size_bytes": 1048576,
+      "max_response_time_secs": 30,
+      "detect_injection": true
+    },
+    "coordination_key": null
+  }
+}
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `mcp_gate.max_response_size_bytes` | `1048576` (1 MB) | Max size of MCP tool responses. |
+| `mcp_gate.max_response_time_secs` | `30` | Timeout for MCP tool responses. |
+| `mcp_gate.detect_injection` | `true` | Enable prompt injection detection in tool outputs. |
+| `coordination_key` | `null` | Shared secret for coordination layer APIs (`opend_markAnchored`, etc.). |
+
 ### Storage
 
 ```json
 {
   "storage": {
-    "traces_path": "./data/traces",
-    "receipts_db": "./data/receipts.db"
+    "receipts_db": "./data/receipts.db",
+    "memory_db": "./data/memory.db"
   }
 }
 ```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `receipts_db` | `./data/receipts.db` | SQLite path for receipt storage. Empty = in-memory. |
+| `memory_db` | `./data/memory.db` | SQLite path for encrypted agent memory. Empty = disabled. |
+
+### Deprecated Fields
+
+| Field | Notes |
+|-------|-------|
+| `agents` | Leave as `{}`. dApps send agent definitions inline with each request. |
+
+## Logging Configuration
+
+opend uses structured logging via `tracing`. Two environment variables control log output:
+
+| Variable | Values | Default | Description |
+|----------|--------|---------|-------------|
+| `RUST_LOG` | `error`, `warn`, `info`, `debug`, `trace` | `info` | Log level filter. Supports per-module filters. |
+| `OPEND_LOG_FORMAT` | `pretty`, `json` | `pretty` | Output format. Use `json` for log aggregation systems. |
+
+Examples:
+
+```bash
+# Production: info level, JSON for log aggregation
+RUST_LOG=info OPEND_LOG_FORMAT=json ./opend run
+
+# Development: debug level, human-readable
+RUST_LOG=debug ./opend run
+
+# Fine-grained: debug for core, info for RPC
+RUST_LOG=opend_core=debug,opend_rpc=info ./opend run
+
+# Trace everything (very verbose)
+RUST_LOG=trace ./opend run
+```
+
+## Joining a Network
+
+To join a network of opend nodes behind a router:
+
+### 1. Configure the router URL
+
+```json
+{
+  "node": {
+    "router_url": "http://router.example.com:8080",
+    "public_url": "http://my-node.example.com:4269"
+  }
+}
+```
+
+Set `public_url` to the address other nodes and the router can reach your node at. This is especially important when `rpc.host` is `0.0.0.0` (which listens on all interfaces but isn't a valid address for other machines to connect to).
+
+### 2. Start the node
+
+```bash
+opend run
+```
+
+On startup, the node will:
+1. **Signed registration**: Compute a timestamped signature (`keccak256(url || node_id || timestamp)`) using its secp256k1 key and send it with `POST {router_url}/nodes/register`
+2. Start a heartbeat task that sends signed heartbeats via `POST {router_url}/nodes/heartbeat` every 30 seconds
+3. If a memory store is configured, start P2P memory gossip with other nodes discovered via the router
+
+When the router has `require_signature: true` (recommended for production), only nodes that can prove ownership of their claimed `node_id` via signature are accepted. The timestamp must be within 60 seconds of the router's clock.
+
+### 3. Verify registration
+
+```bash
+# Check the router's node list
+curl http://router.example.com:8080/nodes
+```
+
+Your node should appear with its `node_id`, `name`, and `allowed_providers`.
+
+### What happens during operation
+
+- The **router polls** your node's `/health` and `opend_capabilities` periodically to check health and update capabilities
+- The **heartbeat** keeps your node in the router's registry (nodes that miss heartbeats for `ttl_secs` are removed)
+- The **router forwards** `opend_execute` requests to your node based on provider support and load
+- **Memory gossip** (if enabled) syncs encrypted agent memory across nodes for continuity
 
 ## Monitoring
 
@@ -175,21 +276,11 @@ The `/metrics` endpoint exposes Prometheus metrics:
 
 Point Grafana at the Prometheus scrape target `http://opend-node:4269/metrics`.
 
-### Logging
-
-Structured JSON logging is enabled by default. Control log level with `RUST_LOG`:
-
-```bash
-RUST_LOG=info    # Production
-RUST_LOG=debug   # Development
-RUST_LOG=trace   # Debugging
-```
-
 ## Graceful Shutdown
 
 The node handles SIGTERM and Ctrl+C gracefully:
 
-1. Stops accepting new requests
+1. Stops accepting new connections
 2. Waits for in-flight requests to complete
 3. Exits cleanly
 
@@ -197,7 +288,15 @@ The node handles SIGTERM and Ctrl+C gracefully:
 
 ```bash
 curl http://localhost:4269/health
-# {"status":"ok","version":"0.1.0","load":{"queue_depth":0,"max_workers":4}}
+```
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "name": "my-opend-node",
+  "load": { "queue_depth": 0, "max_workers": 4 }
+}
 ```
 
 Use in Docker/Kubernetes health probes:

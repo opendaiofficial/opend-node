@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use opend_core::config::NodeConfig;
+use opend_core::gossip::GossipService;
 use opend_core::identity::NodeIdentity;
 use opend_core::pool::ToolPool;
 use opend_core::scheduler::TaskScheduler;
+use opend_core::store::memory_store::MemoryStore;
 use opend_core::store::receipt_store::ReceiptStore;
 use opend_engine::observability::Observer;
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -27,10 +29,12 @@ pub struct AppState {
     pub identity: Arc<NodeIdentity>,
     pub agents: Arc<HashMap<String, AgentProfile>>,
     pub receipt_store: Arc<dyn ReceiptStore>,
+    pub memory_store: Option<Arc<dyn MemoryStore>>,
     pub scheduler: Arc<TaskScheduler>,
     pub tool_pool: Arc<ToolPool>,
     pub observer: Arc<dyn Observer>,
     pub config: Arc<NodeConfig>,
     pub prometheus_handle: Option<PrometheusHandle>,
     pub event_bus: Arc<broadcast::Sender<ExecutionEvent>>,
+    pub gossip: Option<Arc<GossipService>>,
 }

@@ -64,7 +64,7 @@ impl RpcServer {
     pub async fn serve(self) -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind(self.addr).await?;
         tracing::info!("opend RPC server listening on {}", self.addr);
-        axum::serve(listener, self.router()).await?;
+        axum::serve(listener, self.router().into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
         Ok(())
     }
 }

@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-NODE_DIR="$(dirname "$SCRIPT_DIR")"
-
 HOST="${1:-http://localhost:4269}"
 
 echo "=== opend node health check ==="
@@ -41,9 +38,9 @@ rpc() {
     fi
 }
 
-rpc "opend_node_info"
+rpc "opend_nodeInfo"
 rpc "opend_capabilities"
-rpc "opend_costPolicy" '{"agent":"example-agent"}'
+rpc "opend_costPolicy"
 
 echo ""
 echo "=== Done ==="

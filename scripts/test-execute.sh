@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-NODE_DIR="$(dirname "$SCRIPT_DIR")"
-
 HOST="${1:-http://localhost:4269}"
-AGENT="${OPEND_AGENT:-example-agent}"
+AGENT="${OPEND_AGENT:-my-agent}"
 INTENT="${OPEND_INTENT:-Say hello}"
 PROVIDER_TYPE="${OPEND_PROVIDER:-openai}"
 MODEL="${OPEND_MODEL:-gpt-4o}"
@@ -16,7 +13,7 @@ if [ -z "$API_KEY" ]; then
     echo ""
     echo "Environment variables:"
     echo "  OPEND_API_KEY     (required) LLM API key"
-    echo "  OPEND_AGENT       Agent name (default: example-agent)"
+    echo "  OPEND_AGENT       Agent label for receipt (default: my-agent)"
     echo "  OPEND_INTENT      Task intent (default: Say hello)"
     echo "  OPEND_PROVIDER    Provider type (default: openai)"
     echo "  OPEND_MODEL       Model name (default: gpt-4o)"
@@ -43,6 +40,11 @@ PAYLOAD=$(cat <<EOF
             "provider_type": "${PROVIDER_TYPE}",
             "model": "${MODEL}",
             "api_key": "${API_KEY}"
+        },
+        "policy": {
+            "max_llm_calls": 10,
+            "max_tool_calls": 20,
+            "timeout_secs": 120
         }
     }
 }

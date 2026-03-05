@@ -1,3 +1,4 @@
+use crate::config::{MemoryConfig, PolicyConfig, ToolConfig};
 use serde::{Deserialize, Serialize};
 
 /// 32-byte identifier for a task, derived from the request content hash.
@@ -27,7 +28,10 @@ impl std::fmt::Display for TaskId {
 /// Incoming RPC request to execute an AI task.
 ///
 /// The dApp sends this via `opend_execute`. The `provider` field carries
-/// the LLM credentials which are zeroized after use.
+/// the LLM credentials which are zeroized after use. Inline agent
+/// definition fields (`tools`, `policy`, `memory`, `temperature`,
+/// `system_prompt`) allow dApps to send full task specs without
+/// pre-configured agent profiles on the node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecuteRequest {
     pub agent: String,
@@ -35,6 +39,22 @@ pub struct ExecuteRequest {
     pub inputs: serde_json::Value,
     pub provider: ProviderSpec,
     pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub memory_key: Option<String>,
+    #[serde(default)]
+    pub memory_signature: Option<String>,
+    #[serde(default)]
+    pub memory_owner_pubkey: Option<String>,
+    #[serde(default)]
+    pub tools: Option<Vec<ToolConfig>>,
+    #[serde(default)]
+    pub policy: Option<PolicyConfig>,
+    #[serde(default)]
+    pub memory: Option<MemoryConfig>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,7 +111,9 @@ pub struct TaskSpec {
     pub agent: String,
     pub intent: String,
     pub inputs: serde_json::Value,
+    #[serde(with = "hex_bytes32")]
     pub policy_hash: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub spec_hash: [u8; 32],
 }
 
@@ -112,7 +134,9 @@ pub struct TraceEntry {
     pub seq: u32,
     pub op_type: OpType,
     pub name: String,
+    #[serde(with = "hex_bytes32")]
     pub input_hash: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub output_hash: [u8; 32],
     pub timestamp_ms: u64,
     pub duration_ms: u64,
@@ -139,6 +163,7 @@ pub struct CostAttestation {
     pub total_compute_ms: u64,
     pub total_cost_microdollars: u64,
     pub model_costs: Vec<ModelCost>,
+    #[serde(with = "hex_bytes32")]
     pub provider_evidence_hash: [u8; 32],
 }
 
@@ -147,17 +172,24 @@ pub struct CostAttestation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionReceipt {
     pub version: u8,
+    #[serde(with = "hex_bytes32")]
     pub task_id: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub task_spec_hash: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub policy_hash: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub result_hash: [u8; 32],
+    #[serde(with = "hex_bytes32")]
     pub trace_root: [u8; 32],
     pub trace_count: u32,
     pub cost_attestation: CostAttestation,
     pub started_at: u64,
     pub finished_at: u64,
+    #[serde(with = "hex_bytes20")]
     pub node_id: [u8; 20],
     pub receipt_seq: u64,
+    #[serde(with = "hex_bytes32")]
     pub prev_receipt_hash: [u8; 32],
 }
 
@@ -165,9 +197,52 @@ pub struct ExecutionReceipt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedReceipt {
     pub receipt: ExecutionReceipt,
+    #[serde(with = "hex_bytes32")]
     pub receipt_hash: [u8; 32],
     #[serde(with = "sig_bytes")]
     pub node_sig: [u8; 65],
+}
+
+mod hex_bytes32 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        hex.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
+        let hex = String::deserialize(deserializer)?;
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0))
+            .collect();
+        let mut arr = [0u8; 32];
+        let len = bytes.len().min(32);
+        arr[..len].copy_from_slice(&bytes[..len]);
+        Ok(arr)
+    }
+}
+
+mod hex_bytes20 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 20], serializer: S) -> Result<S::Ok, S::Error> {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        hex.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 20], D::Error> {
+        let hex = String::deserialize(deserializer)?;
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0))
+            .collect();
+        let mut arr = [0u8; 20];
+        let len = bytes.len().min(20);
+        arr[..len].copy_from_slice(&bytes[..len]);
+        Ok(arr)
+    }
 }
 
 mod sig_bytes {

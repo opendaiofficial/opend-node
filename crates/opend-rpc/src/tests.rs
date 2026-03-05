@@ -29,6 +29,7 @@ mod tests {
                 tools: vec![],
                 allowed_providers: vec!["openai".to_string()],
                 policy: PolicyConfig::default(),
+                memory: Default::default(),
             },
         );
 
@@ -36,6 +37,11 @@ mod tests {
             node: NodeSection {
                 key_file: "/tmp/test.key".into(),
                 max_workers: 4,
+                name: None,
+                router_url: None,
+                public_url: None,
+                allowed_providers: Vec::new(),
+                max_policy: PolicyConfig::default(),
             },
             rpc: RpcSection {
                 host: "127.0.0.1".into(),
@@ -53,9 +59,9 @@ mod tests {
             identity: Arc::new(identity),
             agents: Arc::new(agents),
             receipt_store: Arc::new(MemoryReceiptStore::new()),
+            memory_store: None,
             scheduler: Arc::new(TaskScheduler::new(
                 100,
-                5,
                 4,
                 CircuitBreakerConfig::default(),
             )),
@@ -64,6 +70,7 @@ mod tests {
             config: Arc::new(config),
             prometheus_handle: None,
             event_bus: Arc::new(tokio::sync::broadcast::channel(64).0),
+            gossip: None,
         }
     }
 

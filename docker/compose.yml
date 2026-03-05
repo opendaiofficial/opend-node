@@ -9,6 +9,7 @@ services:
       - opend-data:/data
     environment:
       - RUST_LOG=info
+      - OPEND_LOG_FORMAT=json
       - OPEND_CONFIG=/data/node.json
     restart: unless-stopped
     healthcheck:

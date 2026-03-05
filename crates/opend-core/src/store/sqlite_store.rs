@@ -11,7 +11,10 @@ pub struct SqliteReceiptStore {
 
 impl SqliteReceiptStore {
     pub async fn new(database_url: &str) -> anyhow::Result<Self> {
-        let pool = SqlitePool::connect(database_url).await?;
+        let opts = database_url
+            .parse::<sqlx::sqlite::SqliteConnectOptions>()?
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(opts).await?;
         let store = Self { pool };
         store.migrate().await?;
         Ok(store)
@@ -97,6 +100,18 @@ impl ReceiptStore for SqliteReceiptStore {
     async fn get_unanchored(&self, limit: usize) -> anyhow::Result<Vec<SignedReceipt>> {
         let rows: Vec<(String,)> =
             sqlx::query_as("SELECT receipt_json FROM receipts WHERE anchored = 0 LIMIT ?")
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await?;
+
+        rows.into_iter()
+            .map(|(json,)| serde_json::from_str(&json).map_err(Into::into))
+            .collect()
+    }
+
+    async fn get_recent(&self, limit: usize) -> anyhow::Result<Vec<SignedReceipt>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT receipt_json FROM receipts ORDER BY rowid DESC LIMIT ?")
                 .bind(limit as i64)
                 .fetch_all(&self.pool)
                 .await?;
@@ -258,5 +273,77 @@ mod tests {
         store.delete(&tid).await.unwrap();
         assert!(store.get(&tid).await.unwrap().is_none());
         assert!(store.get_trace(&tid).await.unwrap().is_empty());
+    }
+
+    fn make_receipt_with_id(id_byte: u8) -> SignedReceipt {
+        SignedReceipt {
+            receipt: ExecutionReceipt {
+                version: 1,
+                task_id: [id_byte; 32],
+                task_spec_hash: [2u8; 32],
+                policy_hash: [3u8; 32],
+                result_hash: [4u8; 32],
+                trace_root: [5u8; 32],
+                trace_count: 1,
+                cost_attestation: CostAttestation {
+                    total_llm_input_tokens: 100,
+                    total_llm_output_tokens: 50,
+                    total_tool_calls: 1,
+                    total_compute_ms: 500,
+                    total_cost_microdollars: 1000,
+                    model_costs: vec![],
+                    provider_evidence_hash: [6u8; 32],
+                },
+                started_at: 1000,
+                finished_at: 2000,
+                node_id: [7u8; 20],
+                receipt_seq: 0,
+                prev_receipt_hash: [0u8; 32],
+            },
+            receipt_hash: [id_byte; 32],
+            node_sig: [9u8; 65],
+        }
+    }
+
+    #[tokio::test]
+    async fn get_recent_returns_all_regardless_of_anchor_status() {
+        let store = test_store().await;
+
+        store.insert(&make_receipt_with_id(1), &[]).await.unwrap();
+        store.insert(&make_receipt_with_id(2), &[]).await.unwrap();
+
+        let tid = TaskId::new([1u8; 32]);
+        store.mark_anchored(&[tid], 1).await.unwrap();
+
+        let unanchored = store.get_unanchored(10).await.unwrap();
+        assert_eq!(unanchored.len(), 1, "get_unanchored should only return unanchored");
+
+        let recent = store.get_recent(10).await.unwrap();
+        assert_eq!(recent.len(), 2, "get_recent should return both anchored and unanchored");
+    }
+
+    #[tokio::test]
+    async fn get_recent_respects_limit() {
+        let store = test_store().await;
+
+        for i in 0..10u8 {
+            store.insert(&make_receipt_with_id(i + 10), &[]).await.unwrap();
+        }
+
+        let recent = store.get_recent(3).await.unwrap();
+        assert_eq!(recent.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn get_recent_ordered_by_created_at_desc() {
+        let store = test_store().await;
+
+        store.insert(&make_receipt_with_id(10), &[]).await.unwrap();
+        store.insert(&make_receipt_with_id(20), &[]).await.unwrap();
+        store.insert(&make_receipt_with_id(30), &[]).await.unwrap();
+
+        let recent = store.get_recent(10).await.unwrap();
+        assert_eq!(recent.len(), 3);
+        assert_eq!(recent[0].receipt.task_id, [30u8; 32], "newest should be first");
     }
 }

@@ -8,6 +8,8 @@ mod tests {
 
     use crate::bridge::{TracedProvider, TracedTool};
     use crate::config::PolicyConfig;
+    use crate::security::mcp_gate::McpSecurityGate;
+    use crate::security::secret_scrubber::SecretScrubber;
     use crate::proof::cost::CostAttestor;
     use crate::proof::tracer::ExecutionTracer;
     use crate::security::resource_limits::ResourceLimits;
@@ -112,6 +114,8 @@ mod tests {
             tracer.clone(),
             cost.clone(),
             limits,
+            Arc::new(McpSecurityGate::new(Default::default())),
+            Arc::new(SecretScrubber::new()),
         );
 
         let result = traced.execute(serde_json::json!({"arg": 1})).await.unwrap();
@@ -132,7 +136,7 @@ mod tests {
         let cost = Arc::new(CostAttestor::new());
         let limits = make_limits(10, 10);
 
-        let traced = TracedTool::new(Box::new(FailingTool), tracer.clone(), cost.clone(), limits);
+        let traced = TracedTool::new(Box::new(FailingTool), tracer.clone(), cost.clone(), limits, Arc::new(McpSecurityGate::new(Default::default())), Arc::new(SecretScrubber::new()));
 
         let result = traced.execute(serde_json::json!({})).await;
         assert!(result.is_err());
@@ -158,6 +162,8 @@ mod tests {
             tracer.clone(),
             cost.clone(),
             limits,
+            Arc::new(McpSecurityGate::new(Default::default())),
+            Arc::new(SecretScrubber::new()),
         );
 
         let r1 = traced.execute(serde_json::json!({})).await.unwrap();
@@ -181,6 +187,8 @@ mod tests {
             tracer,
             cost,
             limits,
+            Arc::new(McpSecurityGate::new(Default::default())),
+            Arc::new(SecretScrubber::new()),
         );
 
         assert_eq!(traced.name(), "spec_test");

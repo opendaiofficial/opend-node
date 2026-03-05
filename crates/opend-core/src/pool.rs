@@ -1,43 +1,21 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use opend_engine::tools::mcp_protocol::{JsonRpcRequest, JsonRpcResponse, McpToolsListResult};
 use opend_engine::tools::mcp_tool::McpToolWrapper;
 use opend_engine::tools::{Tool, ToolResult};
-use parking_lot::Mutex;
 
 use crate::config::ToolConfig;
 
-/// Manages reusable tool connections and cached modules.
-pub struct ToolPool {
-    cache: Mutex<HashMap<String, Vec<Arc<dyn Tool>>>>,
-}
+/// Resolves tool configs into live tool instances at request time.
+pub struct ToolPool;
 
 impl ToolPool {
     pub fn new() -> Self {
-        Self {
-            cache: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Register a tool instance for reuse by agent name.
-    pub fn register(&self, agent: &str, tool: Arc<dyn Tool>) {
-        self.cache
-            .lock()
-            .entry(agent.to_string())
-            .or_default()
-            .push(tool);
-    }
-
-    /// Get all cached tools for an agent.
-    pub fn get_tools(&self, agent: &str) -> Vec<Arc<dyn Tool>> {
-        self.cache.lock().get(agent).cloned().unwrap_or_default()
+        Self
     }
 
     /// Resolve tool configs into live tool instances.
     /// MCP tools connect to the server and list available tools.
-    /// HTTP and WASM tools remain stubs until those subsystems are ready.
+    /// HTTP tools make outbound HTTP requests.
     pub async fn resolve_tools(&self, _agent: &str, configs: &[ToolConfig]) -> Vec<Box<dyn Tool>> {
         let mut tools: Vec<Box<dyn Tool>> = Vec::new();
 
@@ -49,30 +27,20 @@ impl ToolPool {
                         tracing::warn!(endpoint = %endpoint, error = %e, "Failed to connect to MCP server, skipping");
                     }
                 },
-                ToolConfig::Http { endpoint: _, name } => {
-                    tools.push(Box::new(StubTool {
+                ToolConfig::Http { endpoint, name } => {
+                    tools.push(Box::new(HttpTool {
                         name: name.clone(),
-                        tool_type: "http".into(),
+                        endpoint: endpoint.clone(),
+                        client: reqwest::Client::new(),
                     }));
                 }
                 ToolConfig::Wasm { path } => {
-                    tools.push(Box::new(StubTool {
-                        name: format!("wasm:{}", path.display()),
-                        tool_type: "wasm".into(),
-                    }));
+                    tracing::warn!(path = %path.display(), "WASM tool runtime not yet bundled, skipping");
                 }
             }
         }
 
         tools
-    }
-
-    pub fn cached_agent_count(&self) -> usize {
-        self.cache.lock().len()
-    }
-
-    pub fn clear(&self) {
-        self.cache.lock().clear();
     }
 }
 
@@ -193,29 +161,95 @@ async fn call_mcp_tool(
     }
 }
 
-struct StubTool {
+struct HttpTool {
     name: String,
-    tool_type: String,
+    endpoint: String,
+    client: reqwest::Client,
 }
 
 #[async_trait]
-impl Tool for StubTool {
+impl Tool for HttpTool {
     fn name(&self) -> &str {
         &self.name
     }
     fn description(&self) -> &str {
-        "Stub tool - transport not yet implemented"
+        "Makes HTTP requests to a configured endpoint"
     }
     fn parameters_schema(&self) -> serde_json::Value {
-        serde_json::json!({})
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "method": {
+                    "type": "string",
+                    "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
+                    "default": "GET",
+                    "description": "HTTP method"
+                },
+                "path": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path appended to the tool endpoint"
+                },
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "HTTP headers as key-value pairs"
+                },
+                "body": {
+                    "type": "string",
+                    "description": "Request body (for POST/PUT/PATCH)"
+                }
+            }
+        })
     }
 
-    async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
-        anyhow::bail!(
-            "Stub tool '{}' (type: {}) not connected -- use MCP transport instead",
-            self.name,
-            self.tool_type
-        )
+    async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        let method_str = args
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GET");
+        let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let url = if path.is_empty() {
+            self.endpoint.clone()
+        } else {
+            format!("{}/{}", self.endpoint.trim_end_matches('/'), path.trim_start_matches('/'))
+        };
+
+        let method: reqwest::Method = method_str
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid HTTP method: {}", method_str))?;
+
+        let mut request = self.client.request(method, &url);
+
+        if let Some(headers) = args.get("headers").and_then(|v| v.as_object()) {
+            for (k, v) in headers {
+                if let Some(val) = v.as_str() {
+                    request = request.header(k.as_str(), val);
+                }
+            }
+        }
+
+        if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
+            request = request.body(body.to_string());
+        }
+
+        let response = request.send().await.map_err(|e| anyhow::anyhow!("HTTP request failed: {}", e))?;
+        let status = response.status().as_u16();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
+
+        let output = serde_json::json!({
+            "status": status,
+            "body": body,
+        });
+
+        Ok(ToolResult {
+            success: (200..300).contains(&(status as i32)),
+            output: output.to_string(),
+            error: None,
+        })
     }
 }
 
@@ -223,86 +257,25 @@ impl Tool for StubTool {
 mod tests {
     use super::*;
 
-    struct FakeTool(String);
-
-    #[async_trait]
-    impl Tool for FakeTool {
-        fn name(&self) -> &str {
-            &self.0
-        }
-        fn description(&self) -> &str {
-            "fake"
-        }
-        fn parameters_schema(&self) -> serde_json::Value {
-            serde_json::json!({})
-        }
-        async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
-            Ok(ToolResult {
-                success: true,
-                output: "ok".into(),
-                error: None,
-            })
-        }
-    }
-
-    #[test]
-    fn register_and_get_tools() {
-        let pool = ToolPool::new();
-        pool.register("agent-a", Arc::new(FakeTool("t1".into())));
-        pool.register("agent-a", Arc::new(FakeTool("t2".into())));
-        pool.register("agent-b", Arc::new(FakeTool("t3".into())));
-
-        let tools_a = pool.get_tools("agent-a");
-        assert_eq!(tools_a.len(), 2);
-        assert_eq!(tools_a[0].name(), "t1");
-
-        let tools_b = pool.get_tools("agent-b");
-        assert_eq!(tools_b.len(), 1);
-    }
-
-    #[test]
-    fn get_tools_empty() {
-        let pool = ToolPool::new();
-        assert!(pool.get_tools("nonexistent").is_empty());
-    }
-
     #[tokio::test]
-    async fn resolve_non_mcp_produces_stubs() {
-        let pool = ToolPool::new();
-        let configs = vec![
-            ToolConfig::Http {
-                endpoint: "http://api.example.com".into(),
-                name: "my_api".into(),
-            },
-            ToolConfig::Wasm {
-                path: "/path/to/module.wasm".into(),
-            },
-        ];
-        let tools = pool.resolve_tools("test-agent", &configs).await;
-        assert_eq!(tools.len(), 2);
-        assert_eq!(tools[0].name(), "my_api");
-        assert!(tools[1].name().starts_with("wasm:"));
-    }
-
-    #[test]
-    fn clear_cache() {
-        let pool = ToolPool::new();
-        pool.register("a", Arc::new(FakeTool("t1".into())));
-        assert_eq!(pool.cached_agent_count(), 1);
-        pool.clear();
-        assert_eq!(pool.cached_agent_count(), 0);
-    }
-
-    #[tokio::test]
-    async fn stub_tool_fails_on_execute() {
+    async fn resolve_http_produces_tool() {
         let pool = ToolPool::new();
         let configs = vec![ToolConfig::Http {
-            endpoint: "test".into(),
-            name: "test_http".into(),
+            endpoint: "http://api.example.com".into(),
+            name: "my_api".into(),
+        }];
+        let tools = pool.resolve_tools("test-agent", &configs).await;
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name(), "my_api");
+    }
+
+    #[tokio::test]
+    async fn wasm_tool_is_skipped() {
+        let pool = ToolPool::new();
+        let configs = vec![ToolConfig::Wasm {
+            path: "/path/to/module.wasm".into(),
         }];
         let tools = pool.resolve_tools("agent", &configs).await;
-        let result = tools[0].execute(serde_json::json!({})).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("not connected"));
+        assert!(tools.is_empty());
     }
 }

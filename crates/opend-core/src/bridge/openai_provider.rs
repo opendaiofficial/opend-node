@@ -1,28 +1,43 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use opend_engine::providers::{
     ChatRequest, ChatResponse, NormalizedStopReason, Provider, ProviderCapabilities, TokenUsage,
     ToolCall,
 };
+use zeroize::Zeroizing;
 
 /// Generic OpenAI-compatible HTTP provider. Works with OpenAI, Ollama, vLLM,
 /// LiteLLM, or any endpoint that speaks the `/v1/chat/completions` format.
 pub struct OpenAiCompatibleProvider {
     client: reqwest::Client,
-    api_key: String,
+    api_key: Zeroizing<String>,
     base_url: String,
-    #[allow(dead_code)]
     model: String,
 }
+
+const LLM_TIMEOUT_SECS: u64 = 60;
+const LLM_CONNECT_TIMEOUT_SECS: u64 = 10;
 
 impl OpenAiCompatibleProvider {
     pub fn new(api_key: String, model: String, base_url: Option<String>) -> Self {
         let base_url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(LLM_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(LLM_CONNECT_TIMEOUT_SECS))
+            .pool_max_idle_per_host(10)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client: reqwest::Client::new(),
-            api_key,
+            client,
+            api_key: Zeroizing::new(api_key),
             base_url,
             model,
         }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
     }
 }
 
@@ -57,7 +72,7 @@ impl Provider for OpenAiCompatibleProvider {
         let resp = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(self.api_key.as_str())
             .json(&body)
             .send()
             .await?;
@@ -119,7 +134,7 @@ impl Provider for OpenAiCompatibleProvider {
         let resp = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
-            .bearer_auth(&self.api_key)
+            .bearer_auth(self.api_key.as_str())
             .json(&body)
             .send()
             .await?;

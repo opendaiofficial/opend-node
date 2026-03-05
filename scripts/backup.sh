@@ -23,6 +23,11 @@ if [ -f "${DATA_DIR}/node.key" ]; then
     ITEMS+=("node.key")
 fi
 
+if [ -f "${DATA_DIR}/memory.db" ]; then
+    cp "${DATA_DIR}/memory.db" "${BACKUP_DIR}/memory_${TIMESTAMP}.db"
+    ITEMS+=("memory.db")
+fi
+
 if [ -f "${DATA_DIR}/node.json" ]; then
     cp "${DATA_DIR}/node.json" "${BACKUP_DIR}/node_${TIMESTAMP}.json"
     ITEMS+=("node.json")

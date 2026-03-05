@@ -34,7 +34,7 @@ pub enum NodeError {
     #[error("Policy violation: {rule}")]
     PolicyViolation { rule: String },
 
-    #[error("Provider not allowed: {provider} for agent {agent}")]
+    #[error("Provider not allowed: {provider} (node does not support this provider)")]
     ProviderNotAllowed { provider: String, agent: String },
 
     #[error("Budget exceeded: {limit}")]

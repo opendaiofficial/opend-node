@@ -13,9 +13,26 @@ echo ""
 mkdir -p "$DATA_DIR"
 
 if [ ! -f "$CONFIG_FILE" ]; then
-    cp "${NODE_DIR}/node.json.example" "$CONFIG_FILE"
+    cp "${NODE_DIR}/node.json.example" "$CONFIG_FILE" 2>/dev/null || {
+        echo "[!] node.json.example not found, creating minimal config"
+        cat > "$CONFIG_FILE" <<'CONF'
+{
+  "node": {
+    "key_file": "./data/node.key",
+    "max_workers": 4,
+    "allowed_providers": ["openai", "anthropic"],
+    "max_policy": { "max_tool_calls": 50, "max_llm_calls": 20, "timeout_secs": 300 }
+  },
+  "rpc": { "host": "0.0.0.0", "port": 4269 },
+  "agents": {},
+  "scheduler": { "max_queue_depth": 100 },
+  "security": {},
+  "storage": { "receipts_db": "./data/receipts.db", "memory_db": "./data/memory.db" }
+}
+CONF
+    }
     echo "[+] Created config at ${CONFIG_FILE}"
-    echo "    Edit this file to configure agents, providers, and policies."
+    echo "    Edit this file to configure providers, policy ceiling, and network settings."
 else
     echo "[~] Config already exists at ${CONFIG_FILE}"
 fi

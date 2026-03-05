@@ -21,6 +21,19 @@ pub struct NodeSection {
     pub key_file: PathBuf,
     #[serde(default = "default_max_workers")]
     pub max_workers: usize,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub router_url: Option<String>,
+    /// Externally-reachable URL for this node (used when registering with the
+    /// router). If omitted, the node builds a URL from `rpc.host` and
+    /// `rpc.port`, which may be unreachable when `host` is `0.0.0.0`.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
+    pub allowed_providers: Vec<String>,
+    #[serde(default)]
+    pub max_policy: PolicyConfig,
 }
 
 fn default_max_workers() -> usize {
@@ -76,7 +89,7 @@ impl Default for RateLimitConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AgentProfile {
     #[serde(default)]
     pub tools: Vec<ToolConfig>,
@@ -84,6 +97,50 @@ pub struct AgentProfile {
     pub allowed_providers: Vec<String>,
     #[serde(default)]
     pub policy: PolicyConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryConfig {
+    #[serde(default)]
+    pub strategy: StrategyKind,
+    #[serde(default = "default_max_entries")]
+    pub max_entries: usize,
+    #[serde(default = "default_keep_first")]
+    pub keep_first: usize,
+    #[serde(default = "default_keep_last")]
+    pub keep_last: usize,
+}
+
+fn default_max_entries() -> usize {
+    50
+}
+fn default_keep_first() -> usize {
+    2
+}
+fn default_keep_last() -> usize {
+    5
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            strategy: StrategyKind::default(),
+            max_entries: default_max_entries(),
+            keep_first: default_keep_first(),
+            keep_last: default_keep_last(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyKind {
+    #[default]
+    Passthrough,
+    Truncate,
+    RollingSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,8 +191,6 @@ impl Default for PolicyConfig {
 pub struct SchedulerSection {
     #[serde(default = "default_max_queue")]
     pub max_queue_depth: usize,
-    #[serde(default = "default_per_agent")]
-    pub per_agent_limit: usize,
     #[serde(default)]
     pub circuit_breaker: CircuitBreakerConfig,
 }
@@ -143,15 +198,11 @@ pub struct SchedulerSection {
 fn default_max_queue() -> usize {
     100
 }
-fn default_per_agent() -> usize {
-    2
-}
 
 impl Default for SchedulerSection {
     fn default() -> Self {
         Self {
             max_queue_depth: default_max_queue(),
-            per_agent_limit: default_per_agent(),
             circuit_breaker: CircuitBreakerConfig::default(),
         }
     }
@@ -185,6 +236,8 @@ impl Default for CircuitBreakerConfig {
 pub struct SecuritySection {
     #[serde(default)]
     pub mcp_gate: McpGateConfig,
+    #[serde(default)]
+    pub coordination_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,16 +271,23 @@ impl Default for McpGateConfig {
 pub struct StorageSection {
     #[serde(default = "default_receipts_db")]
     pub receipts_db: PathBuf,
+    #[serde(default = "default_memory_db")]
+    pub memory_db: PathBuf,
 }
 
 fn default_receipts_db() -> PathBuf {
     PathBuf::from("./data/receipts.db")
 }
 
+fn default_memory_db() -> PathBuf {
+    PathBuf::from("./data/memory.db")
+}
+
 impl Default for StorageSection {
     fn default() -> Self {
         Self {
             receipts_db: default_receipts_db(),
+            memory_db: default_memory_db(),
         }
     }
 }
@@ -262,7 +322,7 @@ mod tests {
                     "policy": { "max_tool_calls": 50, "max_llm_calls": 25, "timeout_secs": 300 }
                 }
             },
-            "scheduler": { "max_queue_depth": 200, "per_agent_limit": 5 }
+            "scheduler": { "max_queue_depth": 200 }
         }"#;
         let config: NodeConfig = serde_json::from_str(json).unwrap();
         assert_eq!(config.node.max_workers, 8);
@@ -280,6 +340,11 @@ mod tests {
             node: NodeSection {
                 key_file: "/tmp/key".into(),
                 max_workers: 4,
+                name: None,
+                router_url: None,
+                public_url: None,
+                allowed_providers: Vec::new(),
+                max_policy: PolicyConfig::default(),
             },
             rpc: RpcSection {
                 host: "0.0.0.0".into(),
@@ -308,7 +373,6 @@ mod tests {
         assert_eq!(CircuitBreakerConfig::default().failure_threshold, 5);
         assert_eq!(CircuitBreakerConfig::default().recovery_timeout_secs, 30);
         assert_eq!(SchedulerSection::default().max_queue_depth, 100);
-        assert_eq!(SchedulerSection::default().per_agent_limit, 2);
         assert_eq!(
             StorageSection::default().receipts_db.to_str().unwrap(),
             "./data/receipts.db"

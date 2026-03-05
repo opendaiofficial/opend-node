@@ -15,6 +15,7 @@ pub struct ExecutionConfig {
     pub max_iterations: usize,
     pub cancellation_token: Option<CancellationToken>,
     pub hooks: Option<Arc<dyn ExecutionHooks>>,
+    pub system_prompt: Option<String>,
 }
 
 impl Default for ExecutionConfig {
@@ -26,6 +27,7 @@ impl Default for ExecutionConfig {
             max_iterations: 20,
             cancellation_token: None,
             hooks: None,
+            system_prompt: None,
         }
     }
 }
@@ -60,12 +62,14 @@ pub async fn run_execution(
     let mut total_tool_calls: u32 = 0;
     let mut total_llm_calls: u32 = 0;
 
-    let system_prompt = format!(
-        "You are an AI agent executing a task. Complete the following intent using the available tools.\n\
-         Intent: {intent}\n\
-         Inputs: {}",
-        serde_json::to_string(inputs).unwrap_or_default()
-    );
+    let system_prompt = config.system_prompt.clone().unwrap_or_else(|| {
+        format!(
+            "You are an AI agent executing a task. Complete the following intent using the available tools.\n\
+             Intent: {intent}\n\
+             Inputs: {}",
+            serde_json::to_string(inputs).unwrap_or_default()
+        )
+    });
     history.push(ChatMessage::system(&system_prompt));
     history.push(ChatMessage::user(intent));
 

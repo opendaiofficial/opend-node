@@ -1,5 +1,4 @@
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,55 +7,6 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 
 use crate::config::CircuitBreakerConfig;
-use crate::types::{ExecuteRequest, TaskId};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Priority {
-    Low = 0,
-    Normal = 1,
-    High = 2,
-}
-
-impl PartialOrd for Priority {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Priority {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (*self as u8).cmp(&(*other as u8))
-    }
-}
-
-pub struct QueuedTask {
-    pub task_id: TaskId,
-    pub request: ExecuteRequest,
-    pub priority: Priority,
-    pub enqueued_at: Instant,
-}
-
-impl PartialEq for QueuedTask {
-    fn eq(&self, other: &Self) -> bool {
-        self.task_id == other.task_id
-    }
-}
-
-impl Eq for QueuedTask {}
-
-impl PartialOrd for QueuedTask {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for QueuedTask {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.priority
-            .cmp(&other.priority)
-            .then_with(|| other.enqueued_at.cmp(&self.enqueued_at))
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CircuitState {
@@ -113,17 +63,12 @@ impl CircuitBreaker {
     }
 }
 
-/// Local task queue for THIS node's concurrency management.
+/// Manages concurrency, circuit breakers, and admin controls for the execution node.
 ///
-/// This is a **Layer 2 (node) concern**: manages how many tasks this node runs concurrently,
-/// applies per-agent limits, and implements circuit breakers for failing LLM providers.
-/// Cross-node task distribution and routing is handled by the coordination layer (Layer 3).
-/// When the scheduler returns backpressure (HTTP 429), the router should try another node.
+/// The semaphore + HTTP 429 backpressure model is the correct approach for an
+/// open execution node: dApps retry or the router picks another node.
 pub struct TaskScheduler {
-    queue: Mutex<BinaryHeap<QueuedTask>>,
     max_queue_depth: usize,
-    per_agent_limit: usize,
-    agent_counts: Mutex<HashMap<String, usize>>,
     concurrency: Arc<Semaphore>,
     circuit_breakers: Mutex<HashMap<String, Arc<CircuitBreaker>>>,
     default_cb_config: CircuitBreakerConfig,
@@ -135,15 +80,11 @@ pub struct TaskScheduler {
 impl TaskScheduler {
     pub fn new(
         max_queue_depth: usize,
-        per_agent_limit: usize,
         max_workers: usize,
         cb_config: CircuitBreakerConfig,
     ) -> Self {
         Self {
-            queue: Mutex::new(BinaryHeap::new()),
             max_queue_depth,
-            per_agent_limit,
-            agent_counts: Mutex::new(HashMap::new()),
             concurrency: Arc::new(Semaphore::new(max_workers)),
             circuit_breakers: Mutex::new(HashMap::new()),
             default_cb_config: cb_config,
@@ -153,58 +94,10 @@ impl TaskScheduler {
         }
     }
 
-    /// Enqueue a task. Returns Err if backpressure limit reached or circuit open.
-    pub fn enqueue(&self, task: QueuedTask) -> Result<(), SchedulerError> {
-        if self.halted.load(AtomicOrdering::Relaxed) {
-            return Err(SchedulerError::NodeHalted);
-        }
-
-        if self.frozen_agents.lock().contains(&task.request.agent) {
-            return Err(SchedulerError::AgentFrozen {
-                agent: task.request.agent.clone(),
-            });
-        }
-
-        let provider = &task.request.provider.provider_type;
-        let cb = self.get_or_create_breaker(provider);
-        if !cb.is_available() {
-            return Err(SchedulerError::CircuitOpen {
-                provider: provider.clone(),
-            });
-        }
-
-        let mut queue = self.queue.lock();
-        if queue.len() >= self.max_queue_depth {
-            return Err(SchedulerError::QueueFull {
-                depth: self.max_queue_depth,
-            });
-        }
-
-        let mut counts = self.agent_counts.lock();
-        let count = counts.entry(task.request.agent.clone()).or_insert(0);
-        if *count >= self.per_agent_limit {
-            return Err(SchedulerError::AgentLimitReached {
-                agent: task.request.agent.clone(),
-                limit: self.per_agent_limit,
-            });
-        }
-        *count += 1;
-        queue.push(task);
-        Ok(())
-    }
-
-    pub fn dequeue(&self) -> Option<QueuedTask> {
-        let mut queue = self.queue.lock();
-        let task = queue.pop()?;
-        let mut counts = self.agent_counts.lock();
-        if let Some(count) = counts.get_mut(&task.request.agent) {
-            *count = count.saturating_sub(1);
-        }
-        Some(task)
-    }
-
     pub fn queue_depth(&self) -> usize {
-        self.queue.lock().len()
+        let available = self.concurrency.available_permits();
+        let total = self.max_queue_depth;
+        total.saturating_sub(available)
     }
 
     pub fn concurrency_semaphore(&self) -> Arc<Semaphore> {
@@ -266,12 +159,6 @@ impl TaskScheduler {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SchedulerError {
-    #[error("Queue full: max depth {depth}")]
-    QueueFull { depth: usize },
-
-    #[error("Agent limit reached: {agent} (max {limit})")]
-    AgentLimitReached { agent: String, limit: usize },
-
     #[error("Circuit open for provider: {provider}")]
     CircuitOpen { provider: String },
 
@@ -285,9 +172,7 @@ pub enum SchedulerError {
 impl SchedulerError {
     pub fn status_code(&self) -> u16 {
         match self {
-            Self::QueueFull { .. } | Self::AgentLimitReached { .. } => 429,
-            Self::CircuitOpen { .. } => 503,
-            Self::NodeHalted => 503,
+            Self::CircuitOpen { .. } | Self::NodeHalted => 503,
             Self::AgentFrozen { .. } => 403,
         }
     }
@@ -296,131 +181,9 @@ impl SchedulerError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ProviderSpec;
-
-    fn make_request(agent: &str, provider: &str) -> ExecuteRequest {
-        ExecuteRequest {
-            agent: agent.into(),
-            intent: "test".into(),
-            inputs: serde_json::json!({}),
-            provider: ProviderSpec {
-                provider_type: provider.into(),
-                model: "gpt-4o".into(),
-                api_key: "key".into(),
-                base_url: None,
-            },
-            idempotency_key: None,
-        }
-    }
 
     fn default_scheduler() -> TaskScheduler {
-        TaskScheduler::new(10, 5, 4, CircuitBreakerConfig::default())
-    }
-
-    #[test]
-    fn enqueue_dequeue_fifo_within_same_priority() {
-        let sched = default_scheduler();
-        let t1 = QueuedTask {
-            task_id: TaskId::new([1u8; 32]),
-            request: make_request("a", "openai"),
-            priority: Priority::Normal,
-            enqueued_at: Instant::now(),
-        };
-        std::thread::sleep(Duration::from_millis(1));
-        let t2 = QueuedTask {
-            task_id: TaskId::new([2u8; 32]),
-            request: make_request("a", "openai"),
-            priority: Priority::Normal,
-            enqueued_at: Instant::now(),
-        };
-        sched.enqueue(t1).unwrap();
-        sched.enqueue(t2).unwrap();
-
-        let d1 = sched.dequeue().unwrap();
-        assert_eq!(d1.task_id, TaskId::new([1u8; 32]));
-    }
-
-    #[test]
-    fn high_priority_dequeued_first() {
-        let sched = default_scheduler();
-        let low = QueuedTask {
-            task_id: TaskId::new([1u8; 32]),
-            request: make_request("a", "openai"),
-            priority: Priority::Low,
-            enqueued_at: Instant::now(),
-        };
-        let high = QueuedTask {
-            task_id: TaskId::new([2u8; 32]),
-            request: make_request("a", "openai"),
-            priority: Priority::High,
-            enqueued_at: Instant::now(),
-        };
-        sched.enqueue(low).unwrap();
-        sched.enqueue(high).unwrap();
-
-        let d = sched.dequeue().unwrap();
-        assert_eq!(d.task_id, TaskId::new([2u8; 32]));
-    }
-
-    #[test]
-    fn queue_full_rejects() {
-        let sched = TaskScheduler::new(2, 10, 4, CircuitBreakerConfig::default());
-        sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([1u8; 32]),
-                request: make_request("a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap();
-        sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([2u8; 32]),
-                request: make_request("a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap();
-        let err = sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([3u8; 32]),
-                request: make_request("a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap_err();
-        assert_eq!(err.status_code(), 429);
-    }
-
-    #[test]
-    fn agent_limit_enforced() {
-        let sched = TaskScheduler::new(100, 1, 4, CircuitBreakerConfig::default());
-        sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([1u8; 32]),
-                request: make_request("agent-a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap();
-        let err = sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([2u8; 32]),
-                request: make_request("agent-a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap_err();
-        assert!(matches!(err, SchedulerError::AgentLimitReached { .. }));
-
-        sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([3u8; 32]),
-                request: make_request("agent-b", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap();
+        TaskScheduler::new(100, 4, CircuitBreakerConfig::default())
     }
 
     #[test]
@@ -459,7 +222,6 @@ mod tests {
         cb.record_failure();
         assert!(!cb.is_available());
 
-        // Force the `until` instant to be in the past so the breaker transitions to HalfOpen.
         *cb.state.lock() = CircuitState::Open {
             until: Instant::now() - Duration::from_secs(1),
         };
@@ -468,10 +230,9 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_with_open_circuit_rejects() {
+    fn scheduler_with_open_circuit() {
         let sched = TaskScheduler::new(
             100,
-            10,
             4,
             CircuitBreakerConfig {
                 failure_threshold: 1,
@@ -479,38 +240,37 @@ mod tests {
             },
         );
         sched.record_provider_failure("openai");
-        let err = sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([1u8; 32]),
-                request: make_request("a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap_err();
-        assert!(matches!(err, SchedulerError::CircuitOpen { .. }));
-        assert_eq!(err.status_code(), 503);
+        let cb = sched.get_or_create_breaker("openai");
+        assert!(!cb.is_available());
     }
 
     #[test]
-    fn queue_depth_tracking() {
+    fn halt_and_resume() {
         let sched = default_scheduler();
-        assert_eq!(sched.queue_depth(), 0);
-        sched
-            .enqueue(QueuedTask {
-                task_id: TaskId::new([1u8; 32]),
-                request: make_request("a", "openai"),
-                priority: Priority::Normal,
-                enqueued_at: Instant::now(),
-            })
-            .unwrap();
-        assert_eq!(sched.queue_depth(), 1);
-        sched.dequeue();
-        assert_eq!(sched.queue_depth(), 0);
+        assert!(!sched.is_halted());
+        sched.halt();
+        assert!(sched.is_halted());
+        sched.resume();
+        assert!(!sched.is_halted());
     }
 
     #[test]
-    fn dequeue_empty_returns_none() {
+    fn freeze_and_unfreeze_agent() {
         let sched = default_scheduler();
-        assert!(sched.dequeue().is_none());
+        assert!(!sched.is_agent_frozen("agent-a"));
+        sched.freeze_agent("agent-a");
+        assert!(sched.is_agent_frozen("agent-a"));
+        assert!(!sched.is_agent_frozen("agent-b"));
+        sched.unfreeze_agent("agent-a");
+        assert!(!sched.is_agent_frozen("agent-a"));
+    }
+
+    #[test]
+    fn cancel_task_tracking() {
+        let sched = default_scheduler();
+        let task_id = [42u8; 32];
+        assert!(!sched.is_task_cancelled(&task_id));
+        sched.cancel_task(&task_id);
+        assert!(sched.is_task_cancelled(&task_id));
     }
 }

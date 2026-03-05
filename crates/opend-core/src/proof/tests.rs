@@ -1,6 +1,5 @@
 /// Comprehensive tests for the proof system: canonical hashing, Merkle trees,
 /// execution tracing, cost attestation, and receipt building.
-
 #[cfg(test)]
 mod canonical_tests {
     use crate::proof::canonical::canonical_hash;
@@ -468,6 +467,14 @@ mod types_tests {
                 base_url: None,
             },
             idempotency_key: Some("idem-123".into()),
+            memory_key: None,
+            memory_signature: None,
+            memory_owner_pubkey: None,
+            tools: None,
+            policy: None,
+            memory: None,
+            temperature: None,
+            system_prompt: None,
         };
         let json = serde_json::to_string(&req).unwrap();
         let parsed: ExecuteRequest = serde_json::from_str(&json).unwrap();

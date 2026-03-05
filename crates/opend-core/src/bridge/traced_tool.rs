@@ -2,20 +2,21 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use opend_engine::security::policy::ToolOperation;
-use opend_engine::security::SecurityPolicy;
 use opend_engine::tools::{Tool, ToolResult};
 
 use crate::proof::cost::CostAttestor;
 use crate::proof::tracer::ExecutionTracer;
+use crate::security::mcp_gate::McpSecurityGate;
 use crate::security::resource_limits::ResourceLimits;
+use crate::security::secret_scrubber::SecretScrubber;
 
 pub struct TracedTool {
     inner: Box<dyn Tool>,
     tracer: Arc<ExecutionTracer>,
     cost_attestor: Arc<CostAttestor>,
     resource_limits: Arc<ResourceLimits>,
-    security_policy: Option<Arc<SecurityPolicy>>,
+    mcp_gate: Arc<McpSecurityGate>,
+    secret_scrubber: Arc<SecretScrubber>,
 }
 
 impl TracedTool {
@@ -24,19 +25,17 @@ impl TracedTool {
         tracer: Arc<ExecutionTracer>,
         cost_attestor: Arc<CostAttestor>,
         resource_limits: Arc<ResourceLimits>,
+        mcp_gate: Arc<McpSecurityGate>,
+        secret_scrubber: Arc<SecretScrubber>,
     ) -> Self {
         Self {
             inner,
             tracer,
             cost_attestor,
             resource_limits,
-            security_policy: None,
+            mcp_gate,
+            secret_scrubber,
         }
-    }
-
-    pub fn with_security_policy(mut self, policy: Arc<SecurityPolicy>) -> Self {
-        self.security_policy = Some(policy);
-        self
     }
 }
 
@@ -61,14 +60,13 @@ impl Tool for TracedTool {
             });
         }
 
-        if let Some(policy) = &self.security_policy {
-            if let Err(msg) = policy.enforce_tool_operation(ToolOperation::Act, self.inner.name()) {
-                return Ok(ToolResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(msg),
-                });
-            }
+        if let Some(leak) = self.secret_scrubber.detect_credential_leak(&args) {
+            tracing::warn!(tool = %self.inner.name(), "Credential leak blocked in tool args");
+            return Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(leak),
+            });
         }
 
         let start = Instant::now();
@@ -77,6 +75,27 @@ impl Tool for TracedTool {
 
         match &result {
             Ok(r) => {
+                if let Err(reason) = self.mcp_gate.validate_response(&r.output) {
+                    tracing::warn!(
+                        tool = %self.inner.name(),
+                        %reason,
+                        "Tool output blocked by MCP security gate"
+                    );
+                    self.tracer.record_tool_call(
+                        self.inner.name(),
+                        &args,
+                        &reason,
+                        false,
+                        duration_ms,
+                    );
+                    self.cost_attestor.record_tool_call();
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(reason),
+                    });
+                }
+
                 self.tracer.record_tool_call(
                     self.inner.name(),
                     &args,

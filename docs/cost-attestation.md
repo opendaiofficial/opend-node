@@ -86,7 +86,7 @@ The `ResourceLimits` module enforces cost budgets at runtime:
 - **max_llm_calls**: Maximum number of LLM API calls per task
 - **max_tool_calls**: Maximum number of tool invocations per task
 
-When a budget is exceeded, the execution stops immediately with a `BudgetExceeded` error. These limits are configured per-agent in the node configuration.
+When a budget is exceeded, the execution stops immediately with a `BudgetExceeded` error. Limits are enforced per-task: the effective limit is the minimum of the request's `policy` and the node's `max_policy` ceiling. If the request omits a policy, the node's defaults apply.
 
 ## Verification
 

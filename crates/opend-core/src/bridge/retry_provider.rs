@@ -126,7 +126,7 @@ impl Provider for RetryProvider {
     ) -> anyhow::Result<ChatResponse> {
         let mut last_err = None;
         for attempt in 0..=self.max_retries {
-            match self.inner.chat(request.clone(), model, temperature).await {
+            match self.inner.chat(request, model, temperature).await {
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     if attempt == self.max_retries || !Self::is_retryable(&e) {

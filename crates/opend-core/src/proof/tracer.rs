@@ -67,6 +67,7 @@ impl ExecutionTracer {
     }
 
     /// Extended LLM call recording with provider evidence for P6 proof enhancements.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_llm_call_with_evidence(
         &self,
         model: &str,

@@ -5,10 +5,11 @@ use opend_engine::hooks::ExecutionHooks;
 use opend_engine::providers::Provider;
 use opend_engine::tools::Tool;
 
-use crate::config::AgentProfile;
+use crate::config::{AgentProfile, NodeConfig};
 use crate::proof::cost::CostAttestor;
 use crate::proof::tracer::ExecutionTracer;
 use crate::security::credential_guard::CredentialGuard;
+use crate::security::secret_scrubber::SecretScrubber;
 use crate::security::task_isolation::TaskContext;
 use crate::types::{ExecuteRequest, SignedReceipt, TaskId, TaskSpec, TaskState};
 
@@ -32,6 +33,9 @@ pub struct PipelineContext {
     pub result: Option<serde_json::Value>,
     pub receipt: Option<SignedReceipt>,
     pub started_at: Instant,
+    pub secret_scrubber: Arc<SecretScrubber>,
+    pub processed_memory: Option<serde_json::Value>,
+    pub config: Option<Arc<NodeConfig>>,
 }
 
 impl PipelineContext {
@@ -52,6 +56,9 @@ impl PipelineContext {
             result: None,
             receipt: None,
             started_at: Instant::now(),
+            secret_scrubber: Arc::new(SecretScrubber::new()),
+            processed_memory: None,
+            config: None,
         }
     }
 

@@ -19,6 +19,7 @@ WORKDIR /data
 EXPOSE 4269
 
 ENV RUST_LOG=info
+ENV OPEND_LOG_FORMAT=json
 ENV OPEND_CONFIG=/data/node.json
 
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \

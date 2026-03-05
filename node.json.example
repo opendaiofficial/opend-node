@@ -1,7 +1,16 @@
 {
   "node": {
     "key_file": "./data/node.key",
-    "max_workers": 4
+    "max_workers": 4,
+    "name": "my-opend-node",
+    "router_url": null,
+    "public_url": null,
+    "allowed_providers": ["openai", "anthropic"],
+    "max_policy": {
+      "max_tool_calls": 50,
+      "max_llm_calls": 20,
+      "timeout_secs": 300
+    }
   },
   "rpc": {
     "host": "0.0.0.0",
@@ -11,20 +20,9 @@
       "burst": 20
     }
   },
-  "agents": {
-    "example-agent": {
-      "tools": [],
-      "allowed_providers": ["openai", "anthropic"],
-      "policy": {
-        "max_tool_calls": 20,
-        "max_llm_calls": 10,
-        "timeout_secs": 120
-      }
-    }
-  },
+  "agents": {},
   "scheduler": {
     "max_queue_depth": 100,
-    "per_agent_limit": 2,
     "circuit_breaker": {
       "failure_threshold": 5,
       "recovery_timeout_secs": 30
@@ -35,9 +33,11 @@
       "max_response_size_bytes": 1048576,
       "max_response_time_secs": 30,
       "detect_injection": true
-    }
+    },
+    "coordination_key": null
   },
   "storage": {
-    "receipts_db": "./data/receipts.db"
+    "receipts_db": "./data/receipts.db",
+    "memory_db": "./data/memory.db"
   }
 }

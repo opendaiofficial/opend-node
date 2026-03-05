@@ -27,8 +27,8 @@ fn doctor_command_succeeds() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("opend doctor"));
-    assert!(stdout.contains("Version:"));
-    assert!(stdout.contains("Status: OK"));
+    assert!(stdout.contains("[key]"));
+    assert!(stdout.contains("checks complete"));
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn doctor_with_custom_config() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("127.0.0.1:9999"));
-    assert!(stdout.contains("Workers: 2"));
+    assert!(stdout.contains("Workers       : 2"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
