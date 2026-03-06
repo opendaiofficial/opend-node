@@ -49,6 +49,7 @@ fn default_config() -> NodeConfig {
         scheduler: SchedulerSection::default(),
         security: SecuritySection::default(),
         storage: StorageSection::default(),
+        skills: SkillsConfig::default(),
     }
 }
 
@@ -122,6 +123,11 @@ async fn build_state(config: NodeConfig) -> anyhow::Result<AppState> {
 
     let (event_tx, _) = tokio::sync::broadcast::channel(256);
 
+    let skill_index = opend_core::skill::SkillIndex::scan(
+        &config.skills.dirs,
+        &config.skills.entries,
+    );
+
     Ok(AppState {
         identity,
         agents: Arc::new(config.agents.clone()),
@@ -134,6 +140,7 @@ async fn build_state(config: NodeConfig) -> anyhow::Result<AppState> {
         prometheus_handle,
         event_bus: Arc::new(event_tx),
         gossip,
+        skill_index: Arc::new(parking_lot::RwLock::new(skill_index)),
     })
 }
 

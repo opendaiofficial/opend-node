@@ -14,6 +14,8 @@ pub struct NodeConfig {
     pub security: SecuritySection,
     #[serde(default)]
     pub storage: StorageSection,
+    #[serde(default)]
+    pub skills: SkillsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,10 +147,41 @@ pub enum StrategyKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+pub enum ToolAuth {
+    Bearer { token: String },
+    Header { name: String, value: String },
+    Basic { username: String, password: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum ToolConfig {
-    Mcp { endpoint: String },
-    Http { endpoint: String, name: String },
-    Wasm { path: PathBuf },
+    Mcp {
+        endpoint: String,
+        #[serde(default)]
+        auth: Option<ToolAuth>,
+    },
+    Http {
+        endpoint: String,
+        name: String,
+    },
+    Wasm {
+        path: PathBuf,
+        #[serde(default)]
+        allowed_hosts: Vec<String>,
+        #[serde(default)]
+        allowed_paths: std::collections::HashMap<String, String>,
+        #[serde(default = "default_wasm_memory_mb")]
+        max_memory_mb: u32,
+    },
+    #[serde(rename = "builtin")]
+    BuiltIn {
+        name: String,
+    },
+}
+
+fn default_wasm_memory_mb() -> u32 {
+    64
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +325,81 @@ impl Default for StorageSection {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillsConfig {
+    #[serde(default = "default_skills_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub registry_url: Option<String>,
+    #[serde(default = "default_skill_cache_ttl")]
+    pub cache_ttl_secs: u64,
+    #[serde(default)]
+    pub entries: HashMap<String, SkillEntryConfig>,
+}
+
+fn default_skills_enabled() -> bool {
+    true
+}
+
+fn default_skill_cache_ttl() -> u64 {
+    3600
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_skills_enabled(),
+            dirs: vec![PathBuf::from("./skills")],
+            registry_url: None,
+            cache_ttl_secs: default_skill_cache_ttl(),
+            entries: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SkillEntryConfig {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub service_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default = "default_browser_session_timeout")]
+    pub session_timeout_secs: u64,
+    #[serde(default = "default_browser_max_sessions")]
+    pub max_concurrent_sessions: u32,
+}
+
+fn default_browser_session_timeout() -> u64 {
+    120
+}
+
+fn default_browser_max_sessions() -> u32 {
+    2
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            service_url: None,
+            api_key: None,
+            session_timeout_secs: default_browser_session_timeout(),
+            max_concurrent_sessions: default_browser_max_sessions(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +464,7 @@ mod tests {
             scheduler: SchedulerSection::default(),
             security: SecuritySection::default(),
             storage: StorageSection::default(),
+            skills: SkillsConfig::default(),
         };
         let json = serde_json::to_string(&config).unwrap();
         let deserialized: NodeConfig = serde_json::from_str(&json).unwrap();
@@ -384,7 +493,7 @@ mod tests {
         let mcp: ToolConfig =
             serde_json::from_str(r#"{"type": "mcp", "endpoint": "http://localhost:3000"}"#)
                 .unwrap();
-        assert!(matches!(mcp, ToolConfig::Mcp { endpoint } if endpoint == "http://localhost:3000"));
+        assert!(matches!(mcp, ToolConfig::Mcp { endpoint, .. } if endpoint == "http://localhost:3000"));
 
         let http: ToolConfig = serde_json::from_str(
             r#"{"type": "http", "endpoint": "http://api.example.com", "name": "search"}"#,

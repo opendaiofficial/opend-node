@@ -14,6 +14,7 @@ pub mod pool;
 pub mod proof;
 pub mod scheduler;
 pub mod security;
+pub mod skill;
 pub mod store;
 
 #[cfg(test)]

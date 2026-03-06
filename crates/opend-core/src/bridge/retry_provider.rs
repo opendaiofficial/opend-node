@@ -3,9 +3,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use opend_engine::providers::{
     ChatMessage, ChatRequest, ChatResponse, Provider, ProviderCapabilities, StreamChunk,
-    StreamOptions, ToolsPayload,
+    StreamOptions,
 };
-use opend_engine::tools::ToolSpec;
 
 const DEFAULT_MAX_RETRIES: u32 = 3;
 const DEFAULT_BASE_DELAY_MS: u64 = 500;
@@ -70,9 +69,6 @@ impl RetryProvider {
 impl Provider for RetryProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.inner.capabilities()
-    }
-    fn convert_tools(&self, tools: &[ToolSpec]) -> ToolsPayload {
-        self.inner.convert_tools(tools)
     }
     fn supports_native_tools(&self) -> bool {
         self.inner.supports_native_tools()

@@ -68,6 +68,7 @@ fn test_state() -> AppState {
         scheduler: SchedulerSection::default(),
         security: SecuritySection::default(),
         storage: StorageSection::default(),
+        skills: SkillsConfig::default(),
     };
 
     AppState {
@@ -86,6 +87,9 @@ fn test_state() -> AppState {
         prometheus_handle: None,
         event_bus: Arc::new(tokio::sync::broadcast::channel(64).0),
         gossip: None,
+        skill_index: Arc::new(parking_lot::RwLock::new(
+            opend_core::skill::SkillIndex::scan(&[], &std::collections::HashMap::new()),
+        )),
     }
 }
 
@@ -122,6 +126,7 @@ async fn pipeline_produces_receipt() {
         memory: None,
         temperature: None,
         system_prompt: None,
+        skills: None,
     };
 
     let task_id = TaskId::new([0u8; 32]);
@@ -825,7 +830,7 @@ async fn e2e_memory_digest() {
 #[tokio::test]
 async fn e2e_get_receipts_recent_status() {
     use opend_core::types::{
-        CostAttestation, ExecutionReceipt, SignedReceipt, TraceEntry, OpType, OpStatus,
+        CostAttestation, ExecutionReceipt, SignedReceipt,
     };
 
     let state = test_state();

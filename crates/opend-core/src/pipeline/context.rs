@@ -11,6 +11,7 @@ use crate::proof::tracer::ExecutionTracer;
 use crate::security::credential_guard::CredentialGuard;
 use crate::security::secret_scrubber::SecretScrubber;
 use crate::security::task_isolation::TaskContext;
+use crate::skill::LoadedSkill;
 use crate::types::{ExecuteRequest, SignedReceipt, TaskId, TaskSpec, TaskState};
 
 /// Carries all state through the pipeline stages.
@@ -36,6 +37,8 @@ pub struct PipelineContext {
     pub secret_scrubber: Arc<SecretScrubber>,
     pub processed_memory: Option<serde_json::Value>,
     pub config: Option<Arc<NodeConfig>>,
+    pub activated_skills: Vec<LoadedSkill>,
+    pub node_skill_metadata: Vec<crate::skill::SkillMetadata>,
 }
 
 impl PipelineContext {
@@ -59,6 +62,8 @@ impl PipelineContext {
             secret_scrubber: Arc::new(SecretScrubber::new()),
             processed_memory: None,
             config: None,
+            activated_skills: Vec::new(),
+            node_skill_metadata: Vec::new(),
         }
     }
 

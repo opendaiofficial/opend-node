@@ -179,6 +179,13 @@ Create a `node.json` file (or set `OPEND_CONFIG` to your config path):
   "storage": {
     "receipts_db": "./data/receipts.db",
     "memory_db": "./data/memory.db"
+  },
+  "skills": {
+    "enabled": true,
+    "dirs": ["./skills"],
+    "registry_url": null,
+    "cache_ttl_secs": 3600,
+    "entries": {}
   }
 }
 ```
@@ -198,6 +205,10 @@ Create a `node.json` file (or set `OPEND_CONFIG` to your config path):
 | `security.coordination_key` | Shared key for coordination layer APIs (optional) |
 | `storage.receipts_db` | SQLite path for receipt storage |
 | `storage.memory_db` | SQLite path for encrypted agent memory |
+| `skills.enabled` | Enable skill support (default: true) |
+| `skills.dirs` | Directories to scan for SKILL.md files |
+| `skills.registry_url` | Default skill registry URL (optional) |
+| `skills.cache_ttl_secs` | TTL for fetched skill cache (default: 3600) |
 
 ## Network Mode
 
@@ -265,6 +276,7 @@ RUST_LOG=opend_core=debug,opend_rpc=info opend run
 | `opend_nodeInfo` | Get node identity, allowed providers, and policy ceiling |
 | `opend_costPolicy` | Get node-level resource limits |
 | `opend_cancelTask` | Cancel a running task |
+| `opend_listSkills` | List skills installed on the node |
 
 ### Coordination Methods (for router / aggregator)
 
@@ -276,6 +288,7 @@ RUST_LOG=opend_core=debug,opend_rpc=info opend run
 | `opend_getMemory` | Retrieve encrypted agent memory |
 | `opend_putMemory` | Store encrypted agent memory |
 | `opend_announceMemory` | Announce memory availability (P2P gossip) |
+| `opend_memoryDigest` | Get digest of all local memory versions |
 
 ### Admin Methods
 
@@ -293,6 +306,7 @@ RUST_LOG=opend_core=debug,opend_rpc=info opend run
 | `GET /info` | Node identity, providers, policy ceiling |
 | `GET /metrics` | Prometheus metrics |
 | `GET /subscribe` | Server-Sent Events stream of execution events |
+| `POST /rpc/stream` | SSE streaming of LLM responses (same request format as `opend_execute`) |
 
 See [docs/rpc-api.md](docs/rpc-api.md) for full API documentation.
 

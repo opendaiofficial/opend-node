@@ -12,6 +12,7 @@ use opend_core::pipeline::persist::PersistStage;
 use opend_core::pipeline::prove::ProveStage;
 use opend_core::pipeline::stage::PipelineRunner;
 use opend_core::pipeline::validate::ValidateStage;
+use opend_core::skill::resolver::SkillResolver;
 use opend_core::types::{ExecuteRequest, TaskId};
 
 use crate::metrics;
@@ -165,6 +166,7 @@ pub async fn rpc_handler(
         "opend_freezeAgent" => handle_freeze_agent(state, req.id, req.params).await,
         "opend_halt" => handle_halt(state, req.id).await,
         "opend_resume" => handle_resume(state, req.id).await,
+        "opend_listSkills" => handle_list_skills(state, req.id).await,
         _ => (
             StatusCode::OK,
             rpc_err(
@@ -177,6 +179,94 @@ pub async fn rpc_handler(
 
     metrics::record_request_duration(&req.method, start.elapsed().as_millis() as u64);
     result
+}
+
+/// SSE streaming handler for `opend_execute`. Returns token-by-token via SSE.
+pub async fn rpc_stream_handler(
+    State(state): State<AppState>,
+    Json(body): Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use futures_util::StreamExt;
+    use opend_core::bridge::create_provider_from_spec;
+    use opend_core::security::credential_guard::CredentialGuard;
+    use opend_engine::providers::{ChatMessage, StreamOptions};
+
+    type SseResult = Result<Event, std::convert::Infallible>;
+
+    fn sse_error(msg: &str) -> axum::response::Response {
+        let m = msg.to_string();
+        Sse::new(futures_util::stream::once(async move {
+            Ok::<_, std::convert::Infallible>(
+                Event::default()
+                    .event("error")
+                    .data(format!("{{\"error\": \"{m}\"}}"))
+            )
+        }))
+        .into_response()
+    }
+
+    let req: RpcRequest = match serde_json::from_value(body) {
+        Ok(r) => r,
+        Err(e) => return sse_error(&format!("Parse error: {e}")),
+    };
+
+    if req.method != "opend_execute" {
+        return sse_error("Streaming only supports opend_execute");
+    }
+
+    let request: ExecuteRequest = match serde_json::from_value(req.params) {
+        Ok(r) => r,
+        Err(e) => return sse_error(&format!("Invalid params: {e}")),
+    };
+
+    let credential = CredentialGuard::from_request(&request.provider);
+    let provider = match create_provider_from_spec(&credential) {
+        Ok(p) => p,
+        Err(e) => return sse_error(&format!("Provider error: {e}")),
+    };
+
+    if !provider.supports_streaming() {
+        return sse_error("Provider does not support streaming");
+    }
+
+    let model = request.provider.model.clone();
+    let temperature = request.temperature.unwrap_or(0.7);
+    let system_prompt = request
+        .system_prompt
+        .clone()
+        .unwrap_or_else(|| format!("You are an AI agent. Intent: {}", request.intent));
+
+    let messages = vec![
+        ChatMessage::system(&system_prompt),
+        ChatMessage::user(&request.intent),
+    ];
+
+    let stream = provider.stream_chat_with_history(
+        &messages,
+        &model,
+        temperature,
+        StreamOptions::default(),
+    );
+
+    let sse_stream = stream.map(|chunk_result| -> SseResult {
+        match chunk_result {
+            Ok(chunk) if chunk.is_final => Ok(Event::default()
+                .event("done")
+                .data(json!({"type": "done", "token_count": chunk.token_count}).to_string())),
+            Ok(chunk) => Ok(Event::default()
+                .event("token")
+                .data(json!({"type": "token", "content": chunk.delta}).to_string())),
+            Err(e) => Ok(Event::default()
+                .event("error")
+                .data(json!({"type": "error", "message": e.to_string()}).to_string())),
+        }
+    });
+
+    let _ = state;
+    Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+        .into_response()
 }
 
 /// Execute an AI task through the full pipeline and return a signed receipt.
@@ -250,6 +340,45 @@ async fn handle_execute(
     let task_id = TaskId::new([0u8; 32]);
     let mut ctx = PipelineContext::new(request, task_id);
     ctx.config = Some(state.config.clone());
+
+    if let Some(ref skill_refs) = ctx.request.skills {
+        if !skill_refs.is_empty() {
+            let resolver = SkillResolver::new(&state.config.skills);
+            for skill_ref in skill_refs {
+                let loaded = match skill_ref {
+                    opend_core::types::SkillRef::Named { name } => {
+                        let mut index = state.skill_index.write();
+                        match index.activate(name) {
+                            Ok(Some(s)) => Some(s),
+                            Ok(None) => {
+                                tracing::warn!(name = %name, "Named skill not found on node");
+                                None
+                            }
+                            Err(e) => {
+                                tracing::warn!(name = %name, error = %e, "Failed to activate named skill");
+                                None
+                            }
+                        }
+                    }
+                    other => match resolver.resolve_non_named(other).await {
+                        Ok(s) => Some(s),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "Failed to resolve skill ref");
+                            None
+                        }
+                    },
+                };
+                if let Some(s) = loaded {
+                    ctx.activated_skills.push(s);
+                }
+            }
+        }
+    }
+
+    {
+        let index = state.skill_index.read();
+        ctx.node_skill_metadata = index.list().into_iter().cloned().collect();
+    }
 
     let pipeline = PipelineRunner::new(vec![
         Box::new(ValidateStage::new((*state.agents).clone(), state.config.node.clone())),
@@ -748,6 +877,26 @@ async fn handle_resume(
     state.scheduler.resume();
     tracing::info!("Node resumed via admin RPC");
     (StatusCode::OK, rpc_ok(id, json!({ "halted": false })))
+}
+
+async fn handle_list_skills(
+    state: AppState,
+    id: serde_json::Value,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let index = state.skill_index.read();
+    let skills: Vec<serde_json::Value> = index
+        .list()
+        .iter()
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "description": m.description,
+                "license": m.license,
+                "compatibility": m.compatibility,
+            })
+        })
+        .collect();
+    (StatusCode::OK, rpc_ok(id, json!({ "skills": skills })))
 }
 
 #[derive(Deserialize)]

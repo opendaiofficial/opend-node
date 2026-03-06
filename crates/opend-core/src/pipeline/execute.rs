@@ -5,6 +5,7 @@ use opend_engine::agent::{run_execution, ExecutionConfig};
 use opend_engine::hooks::NoopHooks;
 
 use crate::memory;
+use crate::skill::prompt::{build_activated_skills_instructions, build_available_skills_xml};
 use crate::types::TaskState;
 
 use super::context::PipelineContext;
@@ -53,7 +54,45 @@ impl Stage for ExecuteStage {
         }
 
         let temperature = ctx.request.temperature.unwrap_or(0.7);
-        let system_prompt = ctx.request.system_prompt.clone();
+        let user_prompt = ctx.request.system_prompt.clone();
+
+        let mut system_prompt_parts: Vec<String> = Vec::new();
+
+        let mut all_meta_refs: Vec<&crate::skill::SkillMetadata> = Vec::new();
+        for m in &ctx.node_skill_metadata {
+            all_meta_refs.push(m);
+        }
+        for s in &ctx.activated_skills {
+            if !all_meta_refs.iter().any(|m| m.name == s.metadata.name) {
+                all_meta_refs.push(&s.metadata);
+            }
+        }
+        let xml = build_available_skills_xml(&all_meta_refs);
+        if !xml.is_empty() {
+            system_prompt_parts.push(xml);
+        }
+
+        if !ctx.activated_skills.is_empty() {
+            let instructions_tuples: Vec<(crate::skill::SkillMetadata, String)> = ctx
+                .activated_skills
+                .iter()
+                .map(|s| (s.metadata.clone(), s.instructions.clone()))
+                .collect();
+            let instr = build_activated_skills_instructions(&instructions_tuples);
+            if !instr.is_empty() {
+                system_prompt_parts.push(instr);
+            }
+        }
+
+        if let Some(up) = user_prompt {
+            system_prompt_parts.push(up);
+        }
+
+        let system_prompt = if system_prompt_parts.is_empty() {
+            None
+        } else {
+            Some(system_prompt_parts.join("\n\n"))
+        };
 
         let exec_config = ExecutionConfig {
             provider_name: ctx.request.provider.provider_type.clone(),
@@ -86,5 +125,70 @@ impl Stage for ExecuteStage {
         ctx.result = Some(memory::attach_memory(&result_json, ctx.processed_memory.take()));
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use crate::skill::prompt::{build_activated_skills_instructions, build_available_skills_xml};
+    use crate::skill::SkillMetadata;
+
+    fn test_meta(name: &str, desc: &str) -> SkillMetadata {
+        SkillMetadata {
+            name: name.into(),
+            description: desc.into(),
+            license: None,
+            compatibility: None,
+            metadata: HashMap::new(),
+            allowed_tools: vec![],
+        }
+    }
+
+    #[test]
+    fn system_prompt_with_skills_and_user_prompt() {
+        let meta_a = test_meta("skill-a", "Does A things");
+        let meta_b = test_meta("skill-b", "Does B things");
+
+        let all_meta_refs: Vec<&SkillMetadata> = vec![&meta_a, &meta_b];
+        let xml = build_available_skills_xml(&all_meta_refs);
+
+        let instructions_tuples = vec![
+            (meta_a.clone(), "Run step 1 for A".to_string()),
+        ];
+        let instr = build_activated_skills_instructions(&instructions_tuples);
+
+        let user_prompt = "You are a helpful assistant.".to_string();
+
+        let mut system_prompt_parts: Vec<String> = Vec::new();
+        if !xml.is_empty() {
+            system_prompt_parts.push(xml.clone());
+        }
+        if !instr.is_empty() {
+            system_prompt_parts.push(instr.clone());
+        }
+        system_prompt_parts.push(user_prompt.clone());
+
+        let system_prompt = system_prompt_parts.join("\n\n");
+
+        assert!(system_prompt.starts_with("<available_skills>"));
+
+        let xml_end = system_prompt.find("</available_skills>").unwrap();
+        let instr_start = system_prompt.find("## Active Skills").unwrap();
+        let user_start = system_prompt.find("You are a helpful assistant.").unwrap();
+        assert!(xml_end < instr_start, "skills XML must come before instructions");
+        assert!(instr_start < user_start, "instructions must come before user prompt");
+
+        assert!(system_prompt.contains(&xml));
+        assert!(system_prompt.contains(&instr));
+        assert!(system_prompt.contains(&user_prompt));
+
+        let xml_pos = system_prompt.find(&xml).unwrap();
+        let instr_pos = system_prompt.find(&instr).unwrap();
+        let user_pos = system_prompt.find(&user_prompt).unwrap();
+        assert_eq!(xml_pos, 0, "skills XML should be the first section");
+        assert!(instr_pos > xml_pos + xml.len());
+        assert!(user_pos > instr_pos + instr.len());
     }
 }

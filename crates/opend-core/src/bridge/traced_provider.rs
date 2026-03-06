@@ -4,9 +4,8 @@ use std::time::Instant;
 use async_trait::async_trait;
 use opend_engine::providers::{
     ChatMessage, ChatRequest, ChatResponse, Provider, ProviderCapabilities, StreamChunk,
-    StreamOptions, ToolsPayload,
+    StreamOptions,
 };
-use opend_engine::tools::ToolSpec;
 
 use crate::proof::cost::CostAttestor;
 use crate::proof::tracer::ExecutionTracer;
@@ -42,9 +41,6 @@ impl TracedProvider {
 impl Provider for TracedProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.inner.capabilities()
-    }
-    fn convert_tools(&self, tools: &[ToolSpec]) -> ToolsPayload {
-        self.inner.convert_tools(tools)
     }
     fn supports_native_tools(&self) -> bool {
         self.inner.supports_native_tools()

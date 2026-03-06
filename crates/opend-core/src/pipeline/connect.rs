@@ -35,8 +35,8 @@ impl ConnectStage {
 
 fn tool_endpoint(config: &ToolConfig) -> Option<&str> {
     match config {
-        ToolConfig::Mcp { endpoint } | ToolConfig::Http { endpoint, .. } => Some(endpoint),
-        ToolConfig::Wasm { .. } => None,
+        ToolConfig::Mcp { endpoint, .. } | ToolConfig::Http { endpoint, .. } => Some(endpoint),
+        ToolConfig::Wasm { .. } | ToolConfig::BuiltIn { .. } => None,
     }
 }
 
@@ -99,7 +99,7 @@ impl Stage for ConnectStage {
             .resolve_tools(&ctx.request.agent, &filtered_tools)
             .await;
         if tools.is_empty() {
-            tracing::warn!("No tools resolved for agent {}", ctx.request.agent);
+            tracing::debug!("No tools resolved for agent {}", ctx.request.agent);
         }
 
         let mcp_gate = Arc::new(mcp_gate);

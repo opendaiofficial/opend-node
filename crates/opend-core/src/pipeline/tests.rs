@@ -30,6 +30,7 @@ mod tests {
                 memory: None,
                 temperature: None,
                 system_prompt: None,
+                skills: None,
             },
             TaskId::new([0u8; 32]),
         )

@@ -53,6 +53,7 @@ mod tests {
             scheduler: SchedulerSection::default(),
             security: SecuritySection::default(),
             storage: StorageSection::default(),
+            skills: SkillsConfig::default(),
         };
 
         AppState {
@@ -71,6 +72,9 @@ mod tests {
             prometheus_handle: None,
             event_bus: Arc::new(tokio::sync::broadcast::channel(64).0),
             gossip: None,
+            skill_index: Arc::new(parking_lot::RwLock::new(
+                opend_core::skill::SkillIndex::scan(&[], &std::collections::HashMap::new()),
+            )),
         }
     }
 
@@ -245,5 +249,18 @@ mod tests {
 
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rpc_list_skills() {
+        let state = test_state();
+        let server = RpcServer::new("127.0.0.1", 0, state);
+        let router = server.test_router();
+
+        let req = build_rpc_request("opend_listSkills", json!({}));
+        let resp = router.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json = response_json(resp).await;
+        assert!(json["result"]["skills"].is_array());
     }
 }

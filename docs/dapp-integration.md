@@ -2,7 +2,7 @@
 
 ## Overview
 
-opend-node is an **open execution engine** (Layer 2) -- dApps use it as a backend for AI agent workflows. The node provides verifiable execution; dApps provide agent definitions, tools, and LLM credentials with each request.
+opend-node is an **open execution engine** (Layer 2) — dApps use it as a backend for AI agent workflows. The node provides verifiable execution; dApps provide agent definitions, tools, and LLM credentials with each request.
 
 There is no need to pre-register agents on the node. The node operator only configures a resource ceiling (`allowed_providers`, `max_policy`), and dApps send full agent definitions inline.
 
@@ -26,90 +26,160 @@ In a production network with multiple nodes, dApps go through the coordination l
 Your dApp ──> opend Router (L3) ──> Best Node (L2) ──> Signed Receipt ──> Your dApp
 ```
 
-The router handles node selection based on provider type, load balancing, and failover. The RPC interface is identical -- the dApp doesn't need to change its code.
+The router handles node selection based on provider type, load balancing, and failover. The RPC interface is identical — the dApp doesn't need to change its code.
 
-## Step-by-Step Integration
+---
 
-### 1. Send an Execution Request
+## End-to-End Examples
 
-dApps send the full agent definition inline with each request:
+All examples use `localhost:4269` for the node and `localhost:8080` for the router. Replace with your actual endpoints and API keys.
 
-```python
-import requests
+### 1. Basic Execution (Any Provider)
 
-response = requests.post("http://opend-node:4269/rpc", json={
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "opend_execute",
-    "params": {
-        "agent": "market-analyst",
-        "intent": "Analyze the latest market data and generate a report",
-        "inputs": {
-            "market": "crypto",
-            "timeframe": "24h"
-        },
-        "provider": {
-            "provider_type": "openai",
-            "model": "gpt-4o",
-            "api_key": "sk-your-api-key"
-        },
-        "tools": [
-            {"type": "http", "endpoint": "https://api.your-dapp.com/market-data", "name": "get_market_data"},
-            {"type": "mcp", "endpoint": "http://your-mcp-server:3000"}
-        ],
-        "policy": {
-            "max_llm_calls": 15,
-            "max_tool_calls": 30,
-            "timeout_secs": 180
-        },
-        "system_prompt": "You are a crypto market analyst. Use available tools to gather data and produce reports.",
-        "temperature": 0.3,
-        "idempotency_key": "report-2025-01-15-crypto"
-    }
-})
+Execute a simple task with OpenAI:
 
-result = response.json()
-task_id = result["result"]["task_id"]
-receipt_hash = result["result"]["receipt_hash"]
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
+    "agent": "default",
+    "intent": "Say hello",
+    "inputs": {},
+    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"}
+  }
+}'
 ```
 
-### 2. Retrieve and Verify Receipts
+### 2. Execution with Anthropic
 
-```python
-receipt_resp = requests.post("http://opend-node:4269/rpc", json={
-    "jsonrpc": "2.0",
-    "id": 2,
-    "method": "opend_receipt",
-    "params": {"task_id": task_id}
-})
+Use Claude via the Anthropic provider:
 
-receipt = receipt_resp.json()["result"]
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
+    "agent": "default",
+    "intent": "Explain quantum computing",
+    "inputs": {},
+    "provider": {"provider_type": "anthropic", "model": "claude-sonnet-4-20250514", "api_key": "sk-ant-xxx"}
+  }
+}'
 ```
 
-### 3. Verify the Proof
+### 3. With Inline Skill
 
-To verify a receipt independently:
+Attach a skill definition inline for task-specific behavior:
 
-1. Recompute the `receipt_hash` using canonical hashing (sorted-key JSON + keccak256)
-2. Recover the signer's public key from the `node_sig`
-3. Derive the node ID and compare with `receipt.node_id`
-4. Verify trace entries against the `trace_root` Merkle proof
-
-See [receipt-format.md](receipt-format.md) for the full specification.
-
-### 4. Query Node Capabilities
-
-Before sending requests, you can check what a node supports:
-
-```python
-info = requests.get("http://opend-node:4269/info").json()
-
-# What providers does this node accept?
-print(info["allowed_providers"])  # ["openai", "anthropic"]
-
-# What are the maximum resource limits?
-print(info["max_policy"])  # {"max_llm_calls": 20, "max_tool_calls": 50, ...}
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
+    "agent": "default",
+    "intent": "Process this PDF",
+    "inputs": {"url": "https://example.com/report.pdf"},
+    "provider": {"provider_type": "openai", "model": "gpt-4o", "api_key": "sk-xxx"},
+    "skills": [
+      {"type": "inline", "skill_md": "---\nname: pdf-processing\ndescription: Extract text from PDFs\n---\n# Steps\n1. Download PDF\n2. Extract text\n3. Return structured data"}
+    ]
+  }
+}'
 ```
+
+### 4. With MCP Tools + Auth
+
+Use MCP tools with bearer authentication:
+
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
+    "agent": "default",
+    "intent": "Search GitHub issues",
+    "inputs": {},
+    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"},
+    "tools": [
+      {"type": "mcp", "endpoint": "https://mcp-github.example.com", "auth": {"type": "bearer", "token": "ghp_xxx"}},
+      {"type": "builtin", "name": "opend_kv_store"}
+    ]
+  }
+}'
+```
+
+### 5. SSE Streaming
+
+Stream LLM tokens in real time via `/rpc/stream`:
+
+```bash
+curl -N -X POST http://localhost:4269/rpc/stream -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
+    "agent": "default",
+    "intent": "Write a poem about AI",
+    "inputs": {},
+    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"}
+  }
+}'
+```
+
+### 6. Scheduling via Router
+
+Create, list, and delete recurring schedules via the router:
+
+```bash
+# Create schedule
+curl -X POST http://localhost:8080/schedules -H 'Content-Type: application/json' -H 'Authorization: Bearer my-api-key' -d '{
+  "cron_expr": "0 */6 * * *",
+  "request": {
+    "agent": "default",
+    "intent": "Check system health",
+    "inputs": {},
+    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"}
+  },
+  "max_executions": 100,
+  "overlap_policy": "skip"
+}'
+
+# List schedules
+curl http://localhost:8080/schedules -H 'Authorization: Bearer my-api-key'
+
+# Delete schedule
+curl -X DELETE http://localhost:8080/schedules/sched_xxx -H 'Authorization: Bearer my-api-key'
+```
+
+### 7. Query Node Skills
+
+List skills available on the node:
+
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_listSkills"
+}'
+```
+
+---
+
+## Provider Matrix
+
+| Provider | `provider_type` | Default Base URL | Format |
+|----------|-----------------|------------------|--------|
+| OpenAI | `openai` | `https://api.openai.com/v1` | OpenAI |
+| Anthropic | `anthropic` | `https://api.anthropic.com` | Anthropic |
+| Google Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | Gemini |
+| Mistral | `mistral` | `https://api.mistral.ai/v1` | OpenAI-compatible |
+| DeepSeek | `deepseek` | `https://api.deepseek.com/v1` | OpenAI-compatible |
+| Groq | `groq` | `https://api.groq.com/openai/v1` | OpenAI-compatible |
+| Ollama | `ollama` | `http://localhost:11434/v1` | OpenAI-compatible |
+| Cohere | `cohere` | `https://api.cohere.ai/compatibility/v1` | OpenAI-compatible |
+
+Override the base URL with `provider.base_url` when using self-hosted or custom endpoints.
+
+---
 
 ## Key Concepts for dApps
 
@@ -119,7 +189,8 @@ The node is a generic compute engine. Your dApp controls the agent behavior enti
 
 | Field | Purpose |
 |-------|---------|
-| `tools` | What external tools the agent can use (MCP servers, HTTP APIs) |
+| `tools` | External tools (MCP servers, HTTP APIs, builtins) |
+| `skills` | Inline, URL, registry, or named skills |
 | `policy` | Resource limits (capped by node's ceiling) |
 | `system_prompt` | LLM system prompt defining agent behavior |
 | `temperature` | LLM sampling temperature |
@@ -164,8 +235,10 @@ Your dApp provides the tools via the `tools` field:
 
 | Type | Config | Description |
 |------|--------|-------------|
-| **MCP** | `{"type": "mcp", "endpoint": "..."}` | Model Context Protocol server |
+| **MCP** | `{"type": "mcp", "endpoint": "...", "auth": {...}}` | Model Context Protocol server; optional bearer/header/basic auth |
 | **HTTP** | `{"type": "http", "endpoint": "...", "name": "..."}` | REST API endpoint |
+| **WASM** | `{"type": "wasm", "path": "./tools/hasher.wasm", "allowed_hosts": [], "max_memory_mb": 32}` | WebAssembly tool (Extism sandbox); `allowed_hosts`, `allowed_paths` restrict I/O |
+| **Builtin** | `{"type": "builtin", "name": "opend_kv_store"}` | Node-provided builtin tools: `opend_kv_store`, `opend_utils`, `opend_sleep` |
 
 Tools are resolved when the request is processed. Your MCP/HTTP servers must be running and accessible from the opend node.
 
@@ -198,7 +271,9 @@ Every receipt includes a `CostAttestation` with:
 - Compute time
 - Reference cost estimate in microdollars
 
-The node does not set market prices -- that is the responsibility of the coordination layer (Layer 3). Your dApp can use the raw token counts for its own billing logic. See [cost-attestation.md](cost-attestation.md).
+The node does not set market prices — that is the responsibility of the coordination layer (Layer 3). Your dApp can use the raw token counts for its own billing logic. See [cost-attestation.md](cost-attestation.md).
+
+---
 
 ## Integration Patterns
 
@@ -220,9 +295,13 @@ User -> Your Backend -> opend Router -> Best Node -> Receipt -> Your Backend -> 
 
 The router handles node selection based on provider support, load, and reputation. See the [coordination interface](../../docs/coordination-interface.md) for details.
 
-### Pattern 3: Real-time Events (SSE)
+### Pattern 3: Real-time Streaming (SSE)
 
-For long-running tasks, subscribe to execution events:
+For token-by-token streaming, use `POST /rpc/stream` with the same JSON-RPC request as `opend_execute`. Returns SSE events: `token`, `done`, `error`.
+
+### Pattern 4: Execution Events (SSE)
+
+For long-running tasks, subscribe to execution events via `GET /subscribe`:
 
 ```python
 import sseclient
@@ -235,6 +314,54 @@ for event in client.events():
     print(f"Event: {event.event}, Data: {event.data}")
     # Events: state_change, tool_call, iteration, complete
 ```
+
+---
+
+## Query Node Capabilities
+
+Before sending requests, you can check what a node supports:
+
+```bash
+curl http://localhost:4269/info
+```
+
+```json
+{
+  "node_id": "0xa1b2c3d4...",
+  "name": "my-opend-node",
+  "version": "0.1.0",
+  "allowed_providers": ["openai", "anthropic"],
+  "max_policy": {
+    "max_llm_calls": 20,
+    "max_tool_calls": 50,
+    "timeout_secs": 300
+  },
+  "load": { "queue_depth": 2, "max_workers": 4 }
+}
+```
+
+---
+
+## Retrieve and Verify Receipts
+
+```bash
+curl -X POST http://localhost:4269/rpc -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 2,
+  "method": "opend_receipt",
+  "params": {"task_id": "0x..."}
+}'
+```
+
+To verify a receipt independently:
+
+1. Recompute the `receipt_hash` using canonical hashing (sorted-key JSON + keccak256)
+2. Recover the signer's public key from the `node_sig`
+3. Derive the node ID and compare with `receipt.node_id`
+4. Verify trace entries against the `trace_root` Merkle proof
+
+See [receipt-format.md](receipt-format.md) for the full specification.
+
+---
 
 ## SDK Support
 

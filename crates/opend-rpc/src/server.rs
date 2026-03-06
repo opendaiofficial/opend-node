@@ -28,6 +28,7 @@ impl RpcServer {
     fn base_router(&self) -> Router {
         Router::new()
             .route("/rpc", post(methods::rpc_handler))
+            .route("/rpc/stream", post(methods::rpc_stream_handler))
             .route("/health", get(methods::health))
             .route("/info", get(methods::info))
             .route("/metrics", get(methods::metrics_handler))
@@ -49,7 +50,29 @@ impl RpcServer {
     pub fn router(&self) -> Router {
         let rate_limit = &self.state.config.rpc.rate_limit;
         let governor = build_rate_limit_layer(rate_limit.requests_per_second, rate_limit.burst);
-        self.base_router().layer(governor)
+
+        let rate_limited = Router::new()
+            .route("/rpc", post(methods::rpc_handler))
+            .route("/rpc/stream", post(methods::rpc_stream_handler))
+            .with_state(self.state.clone())
+            .layer(governor);
+
+        Router::new()
+            .merge(rate_limited)
+            .route("/health", get(methods::health))
+            .route("/info", get(methods::info))
+            .route("/metrics", get(methods::metrics_handler))
+            .route("/subscribe", get(methods::subscribe_events))
+            .with_state(self.state.clone())
+            .layer(
+                ServiceBuilder::new()
+                    .layer(TraceLayer::new_for_http())
+                    .layer(TimeoutLayer::with_status_code(
+                        axum::http::StatusCode::REQUEST_TIMEOUT,
+                        Duration::from_secs(300),
+                    ))
+                    .layer(CorsLayer::permissive()),
+            )
     }
 
     /// Router without rate limiting, for unit tests using `oneshot()`.

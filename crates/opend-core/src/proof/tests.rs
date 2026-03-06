@@ -475,6 +475,7 @@ mod types_tests {
             memory: None,
             temperature: None,
             system_prompt: None,
+            skills: None,
         };
         let json = serde_json::to_string(&req).unwrap();
         let parsed: ExecuteRequest = serde_json::from_str(&json).unwrap();

@@ -61,7 +61,7 @@ pub struct McpToolDef {
     pub input_schema: serde_json::Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct McpToolsListResult {
     pub tools: Vec<McpToolDef>,
 }

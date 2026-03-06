@@ -6,10 +6,12 @@ use opend_core::gossip::GossipService;
 use opend_core::identity::NodeIdentity;
 use opend_core::pool::ToolPool;
 use opend_core::scheduler::TaskScheduler;
+use opend_core::skill::SkillIndex;
 use opend_core::store::memory_store::MemoryStore;
 use opend_core::store::receipt_store::ReceiptStore;
 use opend_engine::observability::Observer;
 use metrics_exporter_prometheus::PrometheusHandle;
+use parking_lot::RwLock;
 use tokio::sync::broadcast;
 
 use opend_core::config::AgentProfile;
@@ -37,4 +39,5 @@ pub struct AppState {
     pub prometheus_handle: Option<PrometheusHandle>,
     pub event_bus: Arc<broadcast::Sender<ExecutionEvent>>,
     pub gossip: Option<Arc<GossipService>>,
+    pub skill_index: Arc<RwLock<SkillIndex>>,
 }

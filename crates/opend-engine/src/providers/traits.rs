@@ -2,7 +2,6 @@ use crate::tools::ToolSpec;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::fmt::Write;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -146,17 +145,8 @@ pub struct ProviderCapabilities {
 
 #[derive(Debug, Clone)]
 pub enum ToolsPayload {
-    Gemini {
-        function_declarations: Vec<serde_json::Value>,
-    },
-    Anthropic {
-        tools: Vec<serde_json::Value>,
-    },
     OpenAI {
         tools: Vec<serde_json::Value>,
-    },
-    PromptGuided {
-        instructions: String,
     },
 }
 
@@ -166,12 +156,6 @@ pub enum ToolsPayload {
 pub trait Provider: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities::default()
-    }
-
-    fn convert_tools(&self, tools: &[ToolSpec]) -> ToolsPayload {
-        ToolsPayload::PromptGuided {
-            instructions: build_tool_instructions_text(tools),
-        }
     }
 
     async fn chat_with_system(
@@ -245,25 +229,4 @@ pub trait Provider: Send + Sync {
     ) -> stream::BoxStream<'static, StreamResult<StreamChunk>> {
         stream::empty().boxed()
     }
-}
-
-pub fn build_tool_instructions_text(tools: &[ToolSpec]) -> String {
-    let mut instructions = String::new();
-    instructions.push_str("## Tool Use Protocol\n\n");
-    instructions.push_str("To use a tool, wrap a JSON object in <tool_call></tool_call> tags:\n\n");
-    instructions.push_str("<tool_call>\n");
-    instructions.push_str(r#"{"name": "tool_name", "arguments": {"param": "value"}}"#);
-    instructions.push_str("\n</tool_call>\n\n");
-    instructions.push_str("### Available Tools\n\n");
-
-    for tool in tools {
-        writeln!(&mut instructions, "**{}**: {}", tool.name, tool.description)
-            .expect("writing to String cannot fail");
-        let parameters =
-            serde_json::to_string(&tool.parameters).unwrap_or_else(|_| "{}".to_string());
-        writeln!(&mut instructions, "Parameters: `{parameters}`")
-            .expect("writing to String cannot fail");
-        instructions.push('\n');
-    }
-    instructions
 }

@@ -1,5 +1,15 @@
-use crate::config::{MemoryConfig, PolicyConfig, ToolConfig};
+use crate::config::{MemoryConfig, PolicyConfig, ToolAuth, ToolConfig};
 use serde::{Deserialize, Serialize};
+
+/// Reference to a skill, provided by dApp in the RPC request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SkillRef {
+    Inline { skill_md: String },
+    Url { url: String, auth: Option<ToolAuth> },
+    Registry { query: String, registry_url: Option<String> },
+    Named { name: String },
+}
 
 /// 32-byte identifier for a task, derived from the request content hash.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,6 +65,8 @@ pub struct ExecuteRequest {
     pub temperature: Option<f64>,
     #[serde(default)]
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub skills: Option<Vec<SkillRef>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -7,7 +7,7 @@
 - **Content-Type**: `application/json`
 - **Format**: JSON-RPC 2.0
 
-All RPC methods are sent as JSON-RPC 2.0 requests to the `/rpc` endpoint.
+All RPC methods are sent as JSON-RPC 2.0 requests to the `/rpc` endpoint. For streaming LLM responses, use the separate streaming endpoint (see [Streaming Endpoint](#streaming-endpoint)).
 
 ## Utility Endpoints
 
@@ -59,6 +59,18 @@ Prometheus metrics endpoint. Returns metrics in Prometheus text format.
 
 Server-Sent Events (SSE) stream of execution events. Event types: `state_change`, `tool_call`, `iteration`, `complete`.
 
+### POST /rpc/stream (Streaming Endpoint)
+
+SSE streaming of LLM responses. Same request format as `opend_execute` — send a JSON-RPC 2.0 request with `method: "opend_execute"` and the full `params` object (agent, intent, inputs, provider, tools, policy, system_prompt, etc.). Returns Server-Sent Events:
+
+| Event | Data | Description |
+|-------|------|-------------|
+| `token` | `{"type":"token","content":"..."}` | Incremental token from the LLM |
+| `done` | `{"type":"done","token_count":N}` | Stream complete; `token_count` is total tokens generated |
+| `error` | `{"type":"error","message":"..."}` | Error during streaming |
+
+**Note:** Only providers that support streaming will work with this endpoint. Early parse or validation errors may be sent as `event: error` with `{"error":"..."}` format.
+
 ---
 
 ## Execution Methods (for dApps)
@@ -87,7 +99,16 @@ Execute a task using an inline agent definition. The node is an open execution e
     },
     "tools": [
       {"type": "http", "endpoint": "https://api.example.com/fetch", "name": "fetch_doc"},
-      {"type": "mcp", "endpoint": "http://localhost:3000"}
+      {"type": "mcp", "endpoint": "http://localhost:3000"},
+      {"type": "wasm", "path": "./tools/hasher.wasm", "allowed_hosts": [], "max_memory_mb": 32},
+      {"type": "builtin", "name": "opend_kv_store"},
+      {"type": "mcp", "endpoint": "https://mcp.example.com", "auth": {"type": "bearer", "token": "..."}}
+    ],
+    "skills": [
+      {"type": "inline", "skill_md": "---\nname: my-skill\ndescription: ...\n---\n...instructions..."},
+      {"type": "url", "url": "https://example.com/SKILL.md", "auth": {"type": "bearer", "token": "..."}},
+      {"type": "registry", "query": "code-review", "registry_url": "https://..."},
+      {"type": "named", "name": "pdf-processing"}
     ],
     "policy": {
       "max_llm_calls": 10,
@@ -108,11 +129,12 @@ Execute a task using an inline agent definition. The node is an open execution e
 | `agent` | string | yes | Agent identifier (for tracking; can be any string) |
 | `intent` | string | yes | Natural language description of the task |
 | `inputs` | object | yes | Structured inputs for the task |
-| `provider.provider_type` | string | yes | LLM provider (`"openai"`, `"anthropic"`) |
+| `provider.provider_type` | string | yes | LLM provider: `openai`, `anthropic`, `gemini`, `mistral`, `deepseek`, `groq`, `ollama`, `cohere` |
 | `provider.model` | string | yes | Model name (e.g., `"gpt-4o"`) |
 | `provider.api_key` | string | yes | API key (wiped from memory after use) |
 | `provider.base_url` | string | no | Custom API endpoint URL |
-| `tools` | array | no | Tool definitions (MCP, HTTP) |
+| `tools` | array | no | Tool definitions (see [Tool Types](#tool-types)) |
+| `skills` | array | no | Optional skill references (see [Skill References](#skill-references)) |
 | `policy` | object | no | Resource limits (capped by node's `max_policy`) |
 | `system_prompt` | string | no | Custom system prompt for the LLM |
 | `temperature` | number | no | LLM sampling temperature |
@@ -125,6 +147,27 @@ Execute a task using an inline agent definition. The node is an open execution e
 **Policy ceiling**: If the request's policy values exceed the node's `max_policy`, they are capped to the node's ceiling. For example, if you request `max_llm_calls: 100` but the node's ceiling is `20`, the effective limit is `20`.
 
 **Provider validation**: If the node's `allowed_providers` is non-empty and the requested `provider_type` is not in the list, the request is rejected.
+
+#### Tool Types
+
+| Type | Example | Description |
+|------|---------|-------------|
+| `http` | `{"type": "http", "endpoint": "...", "name": "..."}` | HTTP API tool |
+| `mcp` | `{"type": "mcp", "endpoint": "..."}` | Model Context Protocol server |
+| `mcp` (with auth) | `{"type": "mcp", "endpoint": "...", "auth": {"type": "bearer", "token": "..."}}` | MCP with Bearer auth (also supports `header`, `basic`) |
+| `wasm` | `{"type": "wasm", "path": "./tools/hasher.wasm", "allowed_hosts": [], "max_memory_mb": 32}` | WebAssembly tool; `allowed_hosts` and `allowed_paths` restrict I/O; `max_memory_mb` defaults to 64 |
+| `builtin` | `{"type": "builtin", "name": "opend_kv_store"}` | Built-in tools: `opend_kv_store`, `opend_utils`, `opend_sleep` |
+
+#### Skill References
+
+The optional `skills` array accepts `SkillRef` objects:
+
+| Type | Example | Description |
+|------|---------|-------------|
+| `inline` | `{"type": "inline", "skill_md": "---\nname: ...\ndescription: ...\n---\n...instructions..."}` | Inline skill markdown with YAML frontmatter |
+| `url` | `{"type": "url", "url": "https://example.com/SKILL.md", "auth": {"type": "bearer", "token": "..."}}` | Fetch skill from URL; optional `auth` (bearer, header, basic) |
+| `registry` | `{"type": "registry", "query": "code-review", "registry_url": "https://..."}` | Search skill registry; `registry_url` optional if node has default |
+| `named` | `{"type": "named", "name": "pdf-processing"}` | Reference a skill installed on the node (see `opend_listSkills`) |
 
 **Success Response:**
 ```json
@@ -192,6 +235,37 @@ Retrieve the full signed receipt for a completed task.
     "receipt": { "..." : "..." },
     "receipt_hash": "...",
     "node_sig": "..."
+  }
+}
+```
+
+### opend_listSkills
+
+Returns the list of skills installed on the node. Use these names in `params.skills` with `{"type": "named", "name": "..."}`.
+
+**Request:**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "opend_listSkills"
+}
+```
+
+**Response:**
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "skills": [
+      {
+        "name": "pdf-processing",
+        "description": "Extract and process PDF content",
+        "license": null,
+        "compatibility": null
+      }
+    ]
   }
 }
 ```

@@ -153,6 +153,7 @@ mod tests {
             memory: None,
             temperature: None,
             system_prompt: None,
+            skills: None,
         }
     }
 

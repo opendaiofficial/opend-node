@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::{stream, StreamExt};
 use opend_engine::providers::{
-    ChatRequest, ChatResponse, NormalizedStopReason, Provider, ProviderCapabilities, TokenUsage,
-    ToolCall,
+    ChatMessage, ChatRequest, ChatResponse, NormalizedStopReason, Provider, ProviderCapabilities,
+    StreamChunk, StreamOptions, TokenUsage, ToolCall,
 };
+use opend_engine::providers::traits::{StreamError, StreamResult};
 use zeroize::Zeroizing;
 
 /// Generic OpenAI-compatible HTTP provider. Works with OpenAI, Ollama, vLLM,
@@ -204,5 +206,126 @@ impl Provider for OpenAiCompatibleProvider {
             stop_reason,
             raw_stop_reason: raw_stop,
         })
+    }
+
+    fn supports_streaming(&self) -> bool {
+        true
+    }
+
+    fn stream_chat_with_history(
+        &self,
+        messages: &[ChatMessage],
+        model: &str,
+        temperature: f64,
+        _options: StreamOptions,
+    ) -> stream::BoxStream<'static, StreamResult<StreamChunk>> {
+        let msgs: Vec<serde_json::Value> = messages
+            .iter()
+            .map(|m| serde_json::json!({"role": &m.role, "content": &m.content}))
+            .collect();
+        let body = serde_json::json!({
+            "model": model,
+            "messages": msgs,
+            "temperature": temperature,
+            "stream": true,
+        });
+        let client = self.client.clone();
+        let url = format!("{}/chat/completions", self.base_url);
+        let api_key = self.api_key.clone();
+
+        let fut = async move {
+            let resp = client
+                .post(&url)
+                .bearer_auth(api_key.as_str())
+                .json(&body)
+                .send()
+                .await
+                .map_err(StreamError::Http)?;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                return Err(StreamError::Provider(format!("HTTP {}: {}", status, text)));
+            }
+
+            Ok(resp)
+        };
+
+        let s = stream::once(fut).flat_map(|resp_result| match resp_result {
+            Err(e) => stream::once(async move { Err(e) }).left_stream(),
+            Ok(resp) => {
+                stream::unfold(
+                    (resp, String::new(), 0usize),
+                    |(mut resp, mut buffer, mut token_count)| async move {
+                        loop {
+                            while let Some(line_end) = buffer.find('\n') {
+                                let line = buffer[..line_end].trim().to_string();
+                                buffer = buffer[line_end + 1..].to_string();
+
+                                if line == "data: [DONE]" {
+                                    return Some((
+                                        Ok(StreamChunk {
+                                            delta: String::new(),
+                                            is_final: true,
+                                            token_count,
+                                        }),
+                                        (resp, buffer, token_count),
+                                    ));
+                                }
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Some(json_str) = line.strip_prefix("data: ") {
+                                    if let Ok(json) =
+                                        serde_json::from_str::<serde_json::Value>(json_str)
+                                    {
+                                        if let Some(delta) =
+                                            json["choices"][0]["delta"]["content"].as_str()
+                                        {
+                                            if !delta.is_empty() {
+                                                token_count += 1;
+                                                return Some((
+                                                    Ok(StreamChunk {
+                                                        delta: delta.to_string(),
+                                                        is_final: false,
+                                                        token_count,
+                                                    }),
+                                                    (resp, buffer, token_count),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            match resp.chunk().await {
+                                Ok(Some(bytes)) => {
+                                    buffer.push_str(&String::from_utf8_lossy(&bytes));
+                                }
+                                Ok(None) => {
+                                    return Some((
+                                        Ok(StreamChunk {
+                                            delta: String::new(),
+                                            is_final: true,
+                                            token_count,
+                                        }),
+                                        (resp, buffer, token_count),
+                                    ));
+                                }
+                                Err(e) => {
+                                    return Some((
+                                        Err(StreamError::Http(e)),
+                                        (resp, buffer, token_count),
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                )
+                .right_stream()
+            }
+        });
+
+        Box::pin(s)
     }
 }
