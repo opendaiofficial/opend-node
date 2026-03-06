@@ -335,6 +335,13 @@ pub struct SkillsConfig {
     pub registry_url: Option<String>,
     #[serde(default = "default_skill_cache_ttl")]
     pub cache_ttl_secs: u64,
+    #[serde(default = "default_max_inline_skill_bytes")]
+    pub max_inline_skill_bytes: usize,
+    /// When true, any skill resolution failure aborts the request with an error.
+    /// When false (default), failures are logged as warnings and included in
+    /// the response `warnings` array.
+    #[serde(default)]
+    pub strict_skills: bool,
     #[serde(default)]
     pub entries: HashMap<String, SkillEntryConfig>,
 }
@@ -347,6 +354,10 @@ fn default_skill_cache_ttl() -> u64 {
     3600
 }
 
+fn default_max_inline_skill_bytes() -> usize {
+    32_768
+}
+
 impl Default for SkillsConfig {
     fn default() -> Self {
         Self {
@@ -354,6 +365,8 @@ impl Default for SkillsConfig {
             dirs: vec![PathBuf::from("./skills")],
             registry_url: None,
             cache_ttl_secs: default_skill_cache_ttl(),
+            max_inline_skill_bytes: default_max_inline_skill_bytes(),
+            strict_skills: false,
             entries: HashMap::new(),
         }
     }
@@ -363,8 +376,6 @@ impl Default for SkillsConfig {
 pub struct SkillEntryConfig {
     #[serde(default)]
     pub enabled: Option<bool>,
-    #[serde(default)]
-    pub env: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

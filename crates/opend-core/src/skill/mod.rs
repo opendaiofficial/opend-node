@@ -69,6 +69,18 @@ impl SkillIndex {
                 }
                 match load_skill_metadata(&skill_md_path) {
                     Ok((meta, _)) => {
+                        let dir_name = skill_dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("");
+                        if dir_name != meta.name {
+                            tracing::warn!(
+                                dir_name,
+                                skill_name = %meta.name,
+                                "Skill directory name does not match SKILL.md name, skipping"
+                            );
+                            continue;
+                        }
                         if entries.contains_key(&meta.name) {
                             tracing::debug!(name = %meta.name, dir = %dir.display(), "Skill already loaded from higher-precedence dir, skipping");
                             continue;
@@ -216,7 +228,6 @@ mod tests {
             "disabled-skill".to_string(),
             SkillEntryConfig {
                 enabled: Some(false),
-                env: HashMap::new(),
             },
         );
 
@@ -238,5 +249,19 @@ mod tests {
 
         let loaded = index.activate("my-skill").unwrap().unwrap();
         assert!(loaded.instructions.contains("Detailed Instructions"));
+    }
+
+    #[test]
+    fn dir_name_mismatch_skipped() {
+        let tmp = TempDir::new().unwrap();
+        create_skill_dir(
+            tmp.path(),
+            "wrong-dir-name",
+            "---\nname: actual-skill-name\ndescription: Mismatched\n---\nContent",
+        );
+
+        let index = SkillIndex::scan(&[tmp.path().to_path_buf()], &HashMap::new());
+        assert_eq!(index.len(), 0);
+        assert!(index.get("actual-skill-name").is_none());
     }
 }

@@ -123,10 +123,15 @@ async fn build_state(config: NodeConfig) -> anyhow::Result<AppState> {
 
     let (event_tx, _) = tokio::sync::broadcast::channel(256);
 
-    let skill_index = opend_core::skill::SkillIndex::scan(
-        &config.skills.dirs,
-        &config.skills.entries,
-    );
+    let skill_index = if config.skills.enabled {
+        opend_core::skill::SkillIndex::scan(
+            &config.skills.dirs,
+            &config.skills.entries,
+        )
+    } else {
+        tracing::info!("Skills disabled by config");
+        opend_core::skill::SkillIndex::scan(&[], &std::collections::HashMap::new())
+    };
 
     Ok(AppState {
         identity,

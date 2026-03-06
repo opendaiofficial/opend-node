@@ -125,12 +125,12 @@ CLI with `run`, `doctor`, `info`, `help`, and `--version` commands. Handles conf
 
 ## Router Scheduling (Layer 3)
 
-opend-router includes a cron scheduler for recurring tasks:
+opend-router integrates scheduling into the `opend_execute` RPC method. Adding a `schedule` field to execute params creates a recurring schedule instead of running immediately. The node has no scheduling awareness and receives standard `opend_execute` requests.
 
 - **Store**: SQLite-backed `ScheduleStore` with CRUD (create, list, delete) per API key.
-- **API**: `POST /schedules`, `GET /schedules`, `DELETE /schedules/{id}`. Schedules carry cron expression, request JSON, and overlap policy.
+- **API**: All via `POST /rpc` -- `opend_execute` with `schedule` field creates a schedule; `opend_listSchedules` lists schedules; `opend_deleteSchedule` removes one.
 - **Overlap policies**: `skip` (do not run if previous still running), `allow` (run concurrently), `cancel` (skip if already running).
-- **Evaluator**: Tick loop evaluates cron expressions, dispatches `opend_execute` to nodes via router RPC. Exhausted schedules (max_executions reached) are disabled automatically.
+- **Evaluator**: Tick loop evaluates cron expressions, dispatches `opend_execute` to nodes via the router's internal forwarding function. Exhausted schedules (max_executions reached) are disabled automatically.
 
 ## What the Node Does NOT Do
 

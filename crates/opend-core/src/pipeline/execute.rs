@@ -6,6 +6,7 @@ use opend_engine::hooks::NoopHooks;
 
 use crate::memory;
 use crate::skill::prompt::{build_activated_skills_instructions, build_available_skills_xml};
+use crate::skill::resolver::collect_skill_metadata_refs;
 use crate::types::TaskState;
 
 use super::context::PipelineContext;
@@ -27,7 +28,7 @@ impl Stage for ExecuteStage {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("No provider set in context"))?;
 
-        let tools = ctx.tools.take().unwrap_or_default();
+        let mut tools = ctx.tools.take().unwrap_or_default();
 
         let agent_config = ctx
             .agent
@@ -58,21 +59,33 @@ impl Stage for ExecuteStage {
 
         let mut system_prompt_parts: Vec<String> = Vec::new();
 
-        let mut all_meta_refs: Vec<&crate::skill::SkillMetadata> = Vec::new();
-        for m in &ctx.node_skill_metadata {
-            all_meta_refs.push(m);
-        }
-        for s in &ctx.activated_skills {
-            if !all_meta_refs.iter().any(|m| m.name == s.metadata.name) {
-                all_meta_refs.push(&s.metadata);
-            }
-        }
+        let node_meta_refs: Vec<&crate::skill::SkillMetadata> =
+            ctx.node_skill_metadata.iter().collect();
+        let all_meta_refs = collect_skill_metadata_refs(&node_meta_refs, &ctx.activated_skills);
         let xml = build_available_skills_xml(&all_meta_refs);
         if !xml.is_empty() {
             system_prompt_parts.push(xml);
         }
 
         if !ctx.activated_skills.is_empty() {
+            let allowed: std::collections::HashSet<&str> = ctx
+                .activated_skills
+                .iter()
+                .flat_map(|s| s.metadata.allowed_tools.iter().map(|t| t.as_str()))
+                .collect();
+
+            if !allowed.is_empty() {
+                let before_count = tools.len();
+                tools.retain(|t| allowed.contains(t.name()));
+                let filtered = before_count - tools.len();
+                if filtered > 0 {
+                    tracing::info!(
+                        filtered_count = filtered,
+                        "Tools filtered by skill allowed_tools"
+                    );
+                }
+            }
+
             let instructions_tuples: Vec<(crate::skill::SkillMetadata, String)> = ctx
                 .activated_skills
                 .iter()
@@ -133,7 +146,8 @@ mod tests {
     use std::collections::HashMap;
 
     use crate::skill::prompt::{build_activated_skills_instructions, build_available_skills_xml};
-    use crate::skill::SkillMetadata;
+    use crate::skill::resolver::collect_skill_metadata_refs;
+    use crate::skill::{LoadedSkill, SkillMetadata};
 
     fn test_meta(name: &str, desc: &str) -> SkillMetadata {
         SkillMetadata {
@@ -151,7 +165,14 @@ mod tests {
         let meta_a = test_meta("skill-a", "Does A things");
         let meta_b = test_meta("skill-b", "Does B things");
 
-        let all_meta_refs: Vec<&SkillMetadata> = vec![&meta_a, &meta_b];
+        let node_refs: Vec<&SkillMetadata> = vec![&meta_a, &meta_b];
+        let loaded_a = LoadedSkill {
+            metadata: meta_a.clone(),
+            instructions: "Run step 1 for A".into(),
+        };
+        let loaded_skills = vec![loaded_a];
+
+        let all_meta_refs = collect_skill_metadata_refs(&node_refs, &loaded_skills);
         let xml = build_available_skills_xml(&all_meta_refs);
 
         let instructions_tuples = vec![

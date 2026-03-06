@@ -43,7 +43,7 @@ impl DomainFilter {
     }
 }
 
-fn is_private_or_internal(domain: &str) -> bool {
+pub fn is_private_or_internal(domain: &str) -> bool {
     if let Ok(ip) = domain.parse::<IpAddr>() {
         return match ip {
             IpAddr::V4(v4) => {
@@ -61,7 +61,7 @@ fn is_private_or_internal(domain: &str) -> bool {
         || domain.ends_with(".internal")
 }
 
-fn extract_domain(url: &str) -> String {
+pub fn extract_domain(url: &str) -> String {
     let url = url.trim();
     let without_scheme = url
         .strip_prefix("https://")

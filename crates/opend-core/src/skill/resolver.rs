@@ -6,11 +6,26 @@ use dashmap::DashMap;
 use super::parser;
 use super::{LoadedSkill, SkillIndex, SkillMetadata};
 use crate::config::{SkillsConfig, ToolAuth};
+use crate::security::domain_filter::{extract_domain, is_private_or_internal};
 use crate::types::SkillRef;
 
 struct CachedSkill {
     loaded: LoadedSkill,
     fetched_at: Instant,
+}
+
+/// Validates that a URL is safe for fetching external skills.
+fn validate_skill_url(url: &str) -> anyhow::Result<()> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        anyhow::bail!("Skill URL must use http:// or https:// scheme: {url}");
+    }
+    let domain = extract_domain(url);
+    if is_private_or_internal(&domain) {
+        anyhow::bail!(
+            "Skill URL targets a private/internal address (SSRF blocked): {domain}"
+        );
+    }
+    Ok(())
 }
 
 /// Resolves `SkillRef` values from RPC requests into loaded skills.
@@ -19,6 +34,7 @@ pub struct SkillResolver {
     cache_ttl: Duration,
     client: reqwest::Client,
     registry_url: Option<String>,
+    max_inline_bytes: usize,
 }
 
 impl SkillResolver {
@@ -31,6 +47,7 @@ impl SkillResolver {
                 .build()
                 .unwrap_or_default(),
             registry_url: config.registry_url.clone(),
+            max_inline_bytes: config.max_inline_skill_bytes,
         }
     }
 
@@ -53,6 +70,13 @@ impl SkillResolver {
     ) -> anyhow::Result<LoadedSkill> {
         match skill_ref {
             SkillRef::Inline { skill_md } => {
+                if skill_md.len() > self.max_inline_bytes {
+                    anyhow::bail!(
+                        "Inline skill exceeds max size ({} bytes > {} limit)",
+                        skill_md.len(),
+                        self.max_inline_bytes
+                    );
+                }
                 let (meta, instructions) = parser::parse_skill_md(skill_md)?;
                 parser::validate_metadata(&meta)?;
                 Ok(LoadedSkill {
@@ -60,7 +84,10 @@ impl SkillResolver {
                     instructions,
                 })
             }
-            SkillRef::Url { url, auth } => self.resolve_url(url, auth.as_ref()).await,
+            SkillRef::Url { url, auth } => {
+                validate_skill_url(url)?;
+                self.resolve_url(url, auth.as_ref()).await
+            }
             SkillRef::Registry {
                 query,
                 registry_url,
@@ -138,7 +165,9 @@ impl SkillResolver {
             }
         }
 
-        let search_url = format!("{}/api/skills/search?q={}", base_url.trim_end_matches('/'), query);
+        validate_skill_url(base_url)?;
+        let encoded_query = urlencoding::encode(query);
+        let search_url = format!("{}/api/skills/search?q={}", base_url.trim_end_matches('/'), encoded_query);
         let resp = self.client.get(&search_url).send().await?;
         if !resp.status().is_success() {
             anyhow::bail!("Registry search failed: {}", resp.status());
@@ -149,6 +178,7 @@ impl SkillResolver {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("No skills found for query: {}", query))?;
 
+        validate_skill_url(skill_url)?;
         let loaded = self.resolve_url(skill_url, None).await?;
 
         self.cache.insert(
@@ -316,5 +346,55 @@ mod tests {
             1,
             "skill-b should appear exactly once"
         );
+    }
+
+    #[test]
+    fn validate_skill_url_blocks_private_ips() {
+        assert!(validate_skill_url("http://127.0.0.1/skill.md").is_err());
+        assert!(validate_skill_url("http://10.0.0.1/skill.md").is_err());
+        assert!(validate_skill_url("http://192.168.1.1/skill.md").is_err());
+        assert!(validate_skill_url("http://169.254.169.254/latest").is_err());
+        assert!(validate_skill_url("http://localhost/skill.md").is_err());
+    }
+
+    #[test]
+    fn validate_skill_url_blocks_bad_schemes() {
+        assert!(validate_skill_url("file:///etc/passwd").is_err());
+        assert!(validate_skill_url("ftp://example.com/skill.md").is_err());
+        assert!(validate_skill_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn validate_skill_url_allows_https() {
+        assert!(validate_skill_url("https://example.com/skill.md").is_ok());
+        assert!(validate_skill_url("http://example.com/skill.md").is_ok());
+    }
+
+    #[tokio::test]
+    async fn resolve_inline_exceeds_size_limit() {
+        let config = SkillsConfig { max_inline_skill_bytes: 50, ..Default::default() };
+        let resolver = SkillResolver::new(&config);
+
+        let big_skill = format!(
+            "---\nname: big-skill\ndescription: A big skill\n---\n{}",
+            "x".repeat(100)
+        );
+        let skill_ref = SkillRef::Inline { skill_md: big_skill };
+        let result = resolver.resolve_non_named(&skill_ref).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("exceeds max size"));
+    }
+
+    #[tokio::test]
+    async fn resolve_url_blocks_ssrf() {
+        let config = SkillsConfig::default();
+        let resolver = SkillResolver::new(&config);
+        let skill_ref = SkillRef::Url {
+            url: "http://169.254.169.254/latest/meta-data/".to_string(),
+            auth: None,
+        };
+        let result = resolver.resolve_non_named(&skill_ref).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("SSRF"));
     }
 }

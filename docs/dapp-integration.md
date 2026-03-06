@@ -128,27 +128,37 @@ curl -N -X POST http://localhost:4269/rpc/stream -H 'Content-Type: application/j
 
 ### 6. Scheduling via Router
 
-Create, list, and delete recurring schedules via the router:
+Create, list, and delete recurring schedules via the router's JSON-RPC interface. Adding a `schedule` field to `opend_execute` creates a recurring schedule instead of running immediately. The node itself has no scheduling awareness.
 
 ```bash
-# Create schedule
-curl -X POST http://localhost:8080/schedules -H 'Content-Type: application/json' -H 'Authorization: Bearer my-api-key' -d '{
-  "cron_expr": "0 */6 * * *",
-  "request": {
-    "agent": "default",
+# Create schedule (opend_execute with schedule field)
+curl -X POST http://localhost:8080/rpc -H 'Content-Type: application/json' -H 'Authorization: Bearer my-api-key' -d '{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "opend_execute",
+  "params": {
     "intent": "Check system health",
-    "inputs": {},
-    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"}
-  },
-  "max_executions": 100,
-  "overlap_policy": "skip"
+    "provider": {"provider_type": "openai", "model": "gpt-4o-mini", "api_key": "sk-xxx"},
+    "schedule": {
+      "cron_expr": "0 */6 * * *",
+      "overlap_policy": "skip",
+      "max_executions": 100
+    }
+  }
 }'
 
 # List schedules
-curl http://localhost:8080/schedules -H 'Authorization: Bearer my-api-key'
+curl -X POST http://localhost:8080/rpc -H 'Content-Type: application/json' -H 'Authorization: Bearer my-api-key' -d '{
+  "jsonrpc": "2.0", "id": 2,
+  "method": "opend_listSchedules",
+  "params": {}
+}'
 
 # Delete schedule
-curl -X DELETE http://localhost:8080/schedules/sched_xxx -H 'Authorization: Bearer my-api-key'
+curl -X POST http://localhost:8080/rpc -H 'Content-Type: application/json' -H 'Authorization: Bearer my-api-key' -d '{
+  "jsonrpc": "2.0", "id": 3,
+  "method": "opend_deleteSchedule",
+  "params": {"schedule_id": "sched_xxx"}
+}'
 ```
 
 ### 7. Query Node Skills

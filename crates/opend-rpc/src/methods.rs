@@ -13,6 +13,7 @@ use opend_core::pipeline::prove::ProveStage;
 use opend_core::pipeline::stage::PipelineRunner;
 use opend_core::pipeline::validate::ValidateStage;
 use opend_core::skill::resolver::SkillResolver;
+use opend_core::skill::LoadedSkill;
 use opend_core::types::{ExecuteRequest, TaskId};
 
 use crate::metrics;
@@ -181,6 +182,107 @@ pub async fn rpc_handler(
     result
 }
 
+/// Shared skill resolution logic used by both `handle_execute` and `rpc_stream_handler`.
+/// Returns `(activated_skills, warnings)`.
+async fn resolve_skills_for_request(
+    state: &AppState,
+    request: &ExecuteRequest,
+) -> (Vec<LoadedSkill>, Vec<String>) {
+    let mut activated = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !state.config.skills.enabled {
+        return (activated, warnings);
+    }
+
+    let skill_refs = match request.skills.as_ref() {
+        Some(refs) if !refs.is_empty() => refs,
+        _ => return (activated, warnings),
+    };
+
+    let resolver = SkillResolver::new(&state.config.skills);
+    for skill_ref in skill_refs {
+        let loaded = match skill_ref {
+            opend_core::types::SkillRef::Named { name } => {
+                let mut index = state.skill_index.write();
+                match index.activate(name) {
+                    Ok(Some(s)) => Some(s),
+                    Ok(None) => {
+                        let msg = format!("Named skill '{}' not found on node", name);
+                        tracing::warn!(%name, "{}", msg);
+                        warnings.push(msg);
+                        None
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to activate skill '{}': {}", name, e);
+                        tracing::warn!(%name, error = %e, "Failed to activate named skill");
+                        warnings.push(msg);
+                        None
+                    }
+                }
+            }
+            other => match resolver.resolve_non_named(other).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    let msg = format!("Failed to resolve skill: {}", e);
+                    tracing::warn!(error = %e, "Failed to resolve skill ref");
+                    warnings.push(msg);
+                    None
+                }
+            },
+        };
+        if let Some(s) = loaded {
+            activated.push(s);
+        }
+    }
+
+    (activated, warnings)
+}
+
+/// Build a skill-enriched system prompt from resolved skills and node metadata.
+fn build_skill_enriched_prompt(
+    state: &AppState,
+    activated_skills: &[LoadedSkill],
+    user_system_prompt: Option<&str>,
+    default_prompt: &str,
+) -> String {
+    use opend_core::skill::prompt::{build_activated_skills_instructions, build_available_skills_xml};
+    use opend_core::skill::resolver::collect_skill_metadata_refs;
+
+    let mut parts: Vec<String> = Vec::new();
+
+    if state.config.skills.enabled {
+        let index = state.skill_index.read();
+        let node_meta: Vec<&opend_core::skill::SkillMetadata> = index.list().into_iter().collect();
+        let all_meta = collect_skill_metadata_refs(&node_meta, activated_skills);
+        let xml = build_available_skills_xml(&all_meta);
+        if !xml.is_empty() {
+            parts.push(xml);
+        }
+    }
+
+    if !activated_skills.is_empty() {
+        let tuples: Vec<(opend_core::skill::SkillMetadata, String)> = activated_skills
+            .iter()
+            .map(|s| (s.metadata.clone(), s.instructions.clone()))
+            .collect();
+        let instr = build_activated_skills_instructions(&tuples);
+        if !instr.is_empty() {
+            parts.push(instr);
+        }
+    }
+
+    if let Some(up) = user_system_prompt {
+        parts.push(up.to_string());
+    }
+
+    if parts.is_empty() {
+        default_prompt.to_string()
+    } else {
+        parts.join("\n\n")
+    }
+}
+
 /// SSE streaming handler for `opend_execute`. Returns token-by-token via SSE.
 pub async fn rpc_stream_handler(
     State(state): State<AppState>,
@@ -232,10 +334,15 @@ pub async fn rpc_stream_handler(
 
     let model = request.provider.model.clone();
     let temperature = request.temperature.unwrap_or(0.7);
-    let system_prompt = request
-        .system_prompt
-        .clone()
-        .unwrap_or_else(|| format!("You are an AI agent. Intent: {}", request.intent));
+
+    let (activated_skills, _warnings) = resolve_skills_for_request(&state, &request).await;
+    let default_prompt = format!("You are an AI agent. Intent: {}", request.intent);
+    let system_prompt = build_skill_enriched_prompt(
+        &state,
+        &activated_skills,
+        request.system_prompt.as_deref(),
+        &default_prompt,
+    );
 
     let messages = vec![
         ChatMessage::system(&system_prompt),
@@ -263,7 +370,6 @@ pub async fn rpc_stream_handler(
         }
     });
 
-    let _ = state;
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
         .into_response()
@@ -341,41 +447,23 @@ async fn handle_execute(
     let mut ctx = PipelineContext::new(request, task_id);
     ctx.config = Some(state.config.clone());
 
-    if let Some(ref skill_refs) = ctx.request.skills {
-        if !skill_refs.is_empty() {
-            let resolver = SkillResolver::new(&state.config.skills);
-            for skill_ref in skill_refs {
-                let loaded = match skill_ref {
-                    opend_core::types::SkillRef::Named { name } => {
-                        let mut index = state.skill_index.write();
-                        match index.activate(name) {
-                            Ok(Some(s)) => Some(s),
-                            Ok(None) => {
-                                tracing::warn!(name = %name, "Named skill not found on node");
-                                None
-                            }
-                            Err(e) => {
-                                tracing::warn!(name = %name, error = %e, "Failed to activate named skill");
-                                None
-                            }
-                        }
-                    }
-                    other => match resolver.resolve_non_named(other).await {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "Failed to resolve skill ref");
-                            None
-                        }
-                    },
-                };
-                if let Some(s) = loaded {
-                    ctx.activated_skills.push(s);
-                }
-            }
-        }
+    let (activated_skills, skill_warnings) =
+        resolve_skills_for_request(&state, &ctx.request).await;
+
+    if state.config.skills.strict_skills && !skill_warnings.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            rpc_err(
+                id,
+                INVALID_PARAMS,
+                &format!("Skill resolution failed: {}", skill_warnings.join("; ")),
+            ),
+        );
     }
 
-    {
+    ctx.activated_skills = activated_skills;
+
+    if state.config.skills.enabled {
         let index = state.skill_index.read();
         ctx.node_skill_metadata = index.list().into_iter().cloned().collect();
     }
@@ -397,16 +485,17 @@ async fn handle_execute(
             match ctx.receipt.as_ref() {
                 Some(receipt) => {
                     metrics::record_execution_complete(&ctx.request.agent);
+                    let mut result_json = json!({
+                        "task_id": ctx.task_id.to_hex(),
+                        "result": ctx.result,
+                        "receipt_hash": receipt.receipt_hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                    });
+                    if !skill_warnings.is_empty() {
+                        result_json["warnings"] = json!(skill_warnings);
+                    }
                     (
                         StatusCode::OK,
-                        rpc_ok(
-                            id,
-                            json!({
-                                "task_id": ctx.task_id.to_hex(),
-                                "result": ctx.result,
-                                "receipt_hash": receipt.receipt_hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                            }),
-                        ),
+                        rpc_ok(id, result_json),
                     )
                 }
                 None => (
@@ -883,6 +972,9 @@ async fn handle_list_skills(
     state: AppState,
     id: serde_json::Value,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    if !state.config.skills.enabled {
+        return (StatusCode::OK, rpc_ok(id, json!({ "skills": [] })));
+    }
     let index = state.skill_index.read();
     let skills: Vec<serde_json::Value> = index
         .list()
@@ -893,6 +985,8 @@ async fn handle_list_skills(
                 "description": m.description,
                 "license": m.license,
                 "compatibility": m.compatibility,
+                "allowed_tools": m.allowed_tools,
+                "metadata": m.metadata,
             })
         })
         .collect();
